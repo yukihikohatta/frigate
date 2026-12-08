@@ -25,33 +25,16 @@ def watch_stdin_for_stop() -> None:
     SIGINT raised here runs uvicorn's handler, which unwinds FrigateApp.start()
     into FrigateApp.stop() just like Ctrl+C does.
     """
-    import ctypes
-    import msvcrt
+    from frigate.util.windows import call_when_stdin_closes
 
-    # Windows gives each child process a duplicate of the standard handles,
-    # and a Python child cannot finish starting while this thread has a read
-    # pending on the same pipe. Only this thread keeps the pipe, the process
-    # and its children get NUL as stdin.
-    pipe = os.dup(0)
-    null = os.open(os.devnull, os.O_RDONLY)
-    os.dup2(null, 0)
-    os.close(null)
-    ctypes.WinDLL("kernel32").SetStdHandle(-10, msvcrt.get_osfhandle(0))
-
-    def wait_for_eof() -> None:
-        try:
-            while os.read(pipe, 1024):
-                pass
-        except OSError:
-            pass
-
+    def request_stop() -> None:
         # repeat in case the first one lands before uvicorn has installed its
         # handler; a later one makes uvicorn stop waiting on open connections
         while True:
             signal.raise_signal(signal.SIGINT)
             time.sleep(15)
 
-    threading.Thread(target=wait_for_eof, name="stdin_watch", daemon=True).start()
+    call_when_stdin_closes(request_stop)
 
 
 def main() -> None:
@@ -87,7 +70,8 @@ def main() -> None:
     # Make sure we exit cleanly on SIGTERM.
     signal.signal(signal.SIGTERM, lambda sig, frame: sys.exit())
 
-    if IS_WINDOWS:
+    # sys.platform instead of IS_WINDOWS, which tells mypy that SIGBREAK exists
+    if sys.platform == "win32":
         # Ctrl+Break in a console behaves like Ctrl+C
         signal.signal(signal.SIGBREAK, lambda sig, frame: stop_event.set())
 

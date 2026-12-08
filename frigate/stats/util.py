@@ -253,6 +253,7 @@ async def set_gpu_stats(
 
     stats: dict[str, dict] = {}
     intel_gpu_collected = False
+    windows_gpu_collected = False
     now = time.monotonic()
 
     for args in hwaccel_args:
@@ -289,6 +290,34 @@ async def set_gpu_stats(
             else:
                 stats["jetson-gpu"] = {"vendor": "nvidia", "gpu": "", "mem": ""}
                 hwaccel_errors[args] = time.monotonic()
+        elif IS_WINDOWS:
+            # Windows reports the usage of every GPU vendor the same way, for
+            # the GPUs that the cameras select by their DirectX adapter index
+            if windows_gpu_collected:
+                continue
+
+            from frigate.stats.windows_gpu import get_windows_gpu_stats
+
+            windows_gpu_collected = True
+            windows_usage = get_windows_gpu_stats(
+                {camera.ffmpeg.gpu for camera in config.cameras.values()}
+            )
+
+            if not windows_usage:
+                stats["windows-gpu"] = {"gpu": "", "mem": ""}
+                hwaccel_errors[args] = time.monotonic()
+                continue
+
+            for index, entry in windows_usage.items():
+                vendor = entry.get("vendor")
+
+                if (
+                    vendor == "intel" and not config.telemetry.stats.intel_gpu_stats
+                ) or (vendor == "amd" and not config.telemetry.stats.amd_gpu_stats):
+                    continue
+
+                name = entry.pop("name")
+                stats[f"{name} ({index})" if name in stats else name] = entry
         elif "qsv" in args or ("vaapi" in args and not is_vaapi_amd_driver()):
             if not config.telemetry.stats.intel_gpu_stats:
                 continue

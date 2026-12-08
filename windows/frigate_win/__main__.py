@@ -14,7 +14,11 @@ def main() -> int:
         prog="frigate_win", description="Runs Frigate on Windows."
     )
     commands = parser.add_subparsers(dest="command")
-    commands.add_parser("run", help="start Frigate, go2rtc and the gateway (default)")
+    run = commands.add_parser(
+        "run", help="start Frigate, go2rtc and the gateway (default)"
+    )
+    # how console_main starts the launcher
+    run.add_argument("--stop-on-stdin-eof", action="store_true", help=argparse.SUPPRESS)
     stop = commands.add_parser("stop", help="stop a running Frigate")
     stop.add_argument(
         "--wait",
@@ -46,9 +50,13 @@ def main() -> int:
 
         return go2rtc_config_main()
 
+    from frigate_win.launcher import console_main
     from frigate_win.launcher import main as launcher_main
 
-    return launcher_main()
+    if args.command == "run" and args.stop_on_stdin_eof:
+        return launcher_main(stop_on_stdin_eof=True)
+
+    return console_main()
 
 
 if __name__ == "__main__":

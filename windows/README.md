@@ -75,7 +75,8 @@ prints its password in the log, both in the console and in
 `C:\ProgramData\Frigate\shm\logs\frigate\current`. Sign in with it, then add
 cameras in the UI or in `C:\ProgramData\Frigate\config\config.yml`.
 
-To stop Frigate, press Ctrl+C in its console, or run this from another prompt:
+To stop Frigate, press Ctrl+C in its console or close the console window, or
+run this from another prompt:
 
 ```powershell
 .venv\Scripts\python.exe -m frigate_win stop
@@ -84,6 +85,12 @@ To stop Frigate, press Ctrl+C in its console, or run this from another prompt:
 `stop` waits up to 180 seconds for Frigate to finish (`--wait <seconds>`
 changes that). When Frigate runs elevated or as a scheduled task, run `stop`
 from an elevated prompt.
+
+Frigate finishes the recording segments it is writing before it exits, which
+takes a few seconds. The console only shows the output of Frigate, which runs
+without a window of its own, so after the console window is closed Frigate
+still stops this way in the background. Until it has, starting it again fails
+with "Frigate is already running or still stopping".
 
 Restarting from the UI works as in Docker: Frigate exits and the launcher
 starts it again. The launcher also restarts Frigate when it crashes, and
@@ -175,7 +182,8 @@ Configs written for Docker mostly work unchanged. The differences:
   and is selected automatically when it works. Configs from Linux that use
   `preset-vaapi` decode with Direct3D 11 as well. `preset-intel-qsv-h264` and
   `preset-intel-qsv-h265` use Intel Quick Sync. `preset-nvidia` uses NVDEC
-  (untested). `ffmpeg.gpu` selects the DirectX adapter by its index.
+  (untested). `ffmpeg.gpu` selects the DirectX adapter by its index. The
+  Hardware Info dialog on the System page lists the adapters with their index.
 - **Detectors.** The `cpu` detector runs TFLite models with ai-edge-litert. The
   `openvino` detector runs on the CPU, and with `device: GPU` on an Intel GPU.
   The `onnx` detector runs on the CPU (untested). The `edgetpu` detector needs
@@ -208,8 +216,8 @@ Register-ScheduledTask -TaskName "Frigate" -Action $action -Trigger $trigger -Se
 ```
 
 Stop it with `.venv\Scripts\python.exe -m frigate_win stop` from an elevated
-prompt. `Stop-ScheduledTask` ends the processes without letting Frigate finish
-the recordings it is writing. The files the task creates belong to SYSTEM, so
+prompt, which waits until Frigate has stopped. `Stop-ScheduledTask` may end the
+processes before Frigate finishes the recordings it is writing. The files the task creates belong to SYSTEM, so
 to run Frigate by hand afterwards, use an elevated prompt.
 
 To remove the task, stop Frigate and run
@@ -224,8 +232,10 @@ delete `web\dist`.
 
 ## Limitations
 
-- The System page shows no network bandwidth per camera, and no usage for Intel
-  and AMD GPUs. NVIDIA GPU usage comes from NVML, which is untested on Windows.
+- The System page shows no network bandwidth per camera. GPU usage comes from
+  the Windows GPU performance counters, like in Task Manager, except for
+  cameras with an NVIDIA preset, where it comes from NVML, which is untested on
+  Windows.
 - When Windows shuts down, Frigate is ended without finishing the recording
   segments it is writing. Stop it first with `frigate_win stop`.
 - Only one Frigate can run on a computer at a time.

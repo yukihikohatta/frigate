@@ -5,10 +5,15 @@ processes and their output goes to s6 style logs. go2rtc is health checked
 and restarted when it stops responding, and when Frigate exits the whole stack
 is restarted, which is what the container's restart policy does after
 Frigate halts the container.
+
+The launcher and the services run in a console without a window. The console
+Frigate is started from only shows their output, so closing it stops Frigate
+gracefully instead of ending every process in it, see console_main.
 """
 
 import ctypes
 import os
+import queue
 import re
 import signal
 import subprocess as sp
@@ -17,6 +22,7 @@ import threading
 import time
 import urllib.request
 from ctypes import wintypes
+from typing import IO
 
 import pywintypes
 import win32api
@@ -36,7 +42,11 @@ from frigate.const import (
     SHM_DIR,
     STOPPING_FLAG_PATH,
 )
-from frigate.util.windows import create_kill_on_close_job, kill_children_on_exit
+from frigate.util.windows import (
+    call_when_stdin_closes,
+    create_kill_on_close_job,
+    kill_children_on_exit,
+)
 from frigate_win.logs import ServiceLog, archive_log
 from frigate_win.settings import load_config, read_gateway_settings
 
@@ -55,6 +65,10 @@ MIN_HEALTHY_RUN_SECONDS = 30
 MAX_RESTART_DELAY_SECONDS = 60
 
 CREATE_SUSPENDED = 0x00000004
+
+# lines of output the console may fall behind by, for example while text is
+# selected in it, before it skips lines
+CONSOLE_BACKLOG_LINES = 1000
 
 # names of the kernel objects that find a running launcher, in the Global
 # namespace when the launcher may create it, so a launcher running as a
@@ -84,23 +98,24 @@ def python_executable() -> str:
     return sys.executable
 
 
-def ensure_console() -> bool:
+def ensure_console() -> None:
     """Make sure there is a console the services share, hidden if created.
 
     Console programs started without one each open a console window, and the
     launcher stops go2rtc with a console control event, which needs a shared
-    console. Returns True when the launcher already had a console.
+    console. console_main starts the launcher in a console already, this is
+    for a launcher started some other way.
     """
-    if _kernel32.GetConsoleWindow():
-        return True
+    # fails without a console, unlike GetConsoleWindow also for one that has
+    # no window
+    if _kernel32.GetConsoleCP():
+        return
 
     if _kernel32.AllocConsole():
         window = _kernel32.GetConsoleWindow()
 
         if window:
             ctypes.WinDLL("user32").ShowWindow(window, 0)  # SW_HIDE
-
-    return False
 
 
 class Service:
@@ -595,14 +610,15 @@ def stop_main(wait_seconds: int) -> int:
     return 0
 
 
-def main() -> int:
-    had_console = ensure_console()
-    echo = had_console and sys.stdout is not None
+def main(stop_on_stdin_eof: bool = False) -> int:
+    """Run the launcher, normally in the console console_main created for it."""
+    ensure_console()
+    echo = sys.stdout is not None
     instance = _single_instance()
 
     if instance is None:
         if echo:
-            print("Frigate is already running", file=sys.stderr)
+            print("Frigate is already running or still stopping", file=sys.stderr)
         return 1
 
     mutex, stop = instance
@@ -619,12 +635,22 @@ def main() -> int:
         daemon=True,
     ).start()
 
+    if stop_on_stdin_eof:
+
+        def stdin_closed() -> None:
+            if not launcher.stop_event.is_set():
+                launcher.logs["frigate"].write("[INFO] Stop requested")
+                launcher.request_stop()
+
+        # console_main closes stdin, or exits, to stop Frigate
+        call_when_stdin_closes(stdin_closed)
+
     if echo:
         settings = read_gateway_settings()
         scheme = "https" if settings.tls_enabled else "http"
         print(
             f"Starting Frigate. The web UI will be at {scheme}://localhost:{settings.external_port}, "
-            "press Ctrl+C to stop.",
+            "press Ctrl+C or close this window to stop.",
             flush=True,
         )
 
@@ -633,3 +659,111 @@ def main() -> int:
     finally:
         stop.Close()
         mutex.Close()
+
+
+def _queue_lines(stream: IO[bytes], lines: "queue.Queue[bytes | None]") -> None:
+    for line in iter(stream.readline, b""):
+        try:
+            lines.put_nowait(line)
+        except queue.Full:
+            # the console blocks writing while text is selected in it, which
+            # must not hold up the launcher, the log files have every line
+            pass
+
+    lines.put(None)
+
+
+def _print_lines(lines: "queue.Queue[bytes | None]") -> None:
+    while (line := lines.get()) is not None:
+        try:
+            sys.stdout.write(line.decode("utf-8", errors="replace"))
+            sys.stdout.flush()
+        except (OSError, ValueError):
+            pass
+
+
+def run_with_console(args: list[str]) -> int:
+    """Run a launcher in a new console without a window and show its output.
+
+    Ctrl+C and Ctrl+Break close the stdin of the launcher, which stops it.
+    Returns the exit code of the launcher.
+    """
+    show_output = sys.stdout is not None
+
+    if show_output and hasattr(sys.stdout, "reconfigure"):
+        # a redirected stdout uses a code page, which may lack some characters
+        sys.stdout.reconfigure(errors="replace")
+
+    try:
+        process = sp.Popen(
+            args,
+            env=dict(os.environ, PYTHONUTF8="1"),
+            stdin=sp.PIPE,
+            stdout=sp.PIPE if show_output else sp.DEVNULL,
+            stderr=sp.STDOUT if show_output else sp.DEVNULL,
+            creationflags=sp.CREATE_NO_WINDOW,
+        )
+    except OSError as e:
+        if show_output:
+            print(f"Unable to start Frigate: {e}", file=sys.stderr)
+        return 1
+
+    def request_stop(*_) -> None:
+        try:
+            process.stdin.close()
+        except OSError:
+            pass
+
+    handlers = {
+        signum: signal.signal(signum, request_stop)
+        for signum in (signal.SIGINT, signal.SIGBREAK)
+    }
+    threads: list[threading.Thread] = []
+
+    if show_output:
+        lines: queue.Queue[bytes | None] = queue.Queue(CONSOLE_BACKLOG_LINES)
+        threads = [
+            threading.Thread(
+                target=_queue_lines,
+                args=(process.stdout, lines),
+                name="console_read",
+                daemon=True,
+            ),
+            threading.Thread(
+                target=_print_lines, args=(lines,), name="console_write", daemon=True
+            ),
+        ]
+
+        for thread in threads:
+            thread.start()
+
+    try:
+        # wait in steps, which lets the signal handlers run
+        while True:
+            try:
+                returncode = process.wait(0.5)
+                break
+            except sp.TimeoutExpired:
+                pass
+    finally:
+        for signum, handler in handlers.items():
+            signal.signal(signum, handler)
+
+    for thread in threads:
+        thread.join(5)
+
+    return returncode
+
+
+def console_main() -> int:
+    """Start the launcher in a console of its own and show its output.
+
+    Closing a console window ends every process attached to it within a few
+    seconds, too soon for Frigate to stop cleanly. Only this process stays in
+    the console Frigate is started from. The launcher stops Frigate when this
+    process closes its stdin after Ctrl+C, and also when this process exits
+    because its window was closed or it was ended.
+    """
+    return run_with_console(
+        [python_executable(), "-u", "-m", "frigate_win", "run", "--stop-on-stdin-eof"]
+    )

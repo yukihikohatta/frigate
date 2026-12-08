@@ -1417,11 +1417,21 @@ async def analyze_record_keyframes(
 def vainfo_hwaccel(device_name: str | None = None) -> sp.CompletedProcess:
     """Run vainfo."""
     if IS_WINDOWS:
+        # there is no vainfo, so the GPUs are described from DXGI instead
+        from frigate.stats.windows_gpu import describe_adapters, list_adapters
+
+        try:
+            text, returncode = describe_adapters(list_adapters()), 0
+        except OSError as e:
+            text, returncode = f"Unable to list the GPUs: {e}", 1
+
+        # the API decodes the output with unicode_escape
+        output = text.replace("\\", "\\\\").encode("ascii", "backslashreplace")
         return sp.CompletedProcess(
-            args=["vainfo"],
-            returncode=1,
-            stdout=b"",
-            stderr=b"vainfo is not available on Windows",
+            args=["dxgi"],
+            returncode=returncode,
+            stdout=output if returncode == 0 else b"",
+            stderr=output if returncode != 0 else b"",
         )
 
     if not device_name:

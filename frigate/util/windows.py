@@ -6,8 +6,12 @@ Only import this module on Windows.
 import _winapi
 import ctypes
 import logging
+import msvcrt
+import os
 import signal
 import subprocess as sp
+import threading
+from collections.abc import Callable
 
 import psutil
 import win32api
@@ -99,6 +103,37 @@ def ignore_console_interrupts() -> None:
     """
     signal.signal(signal.SIGINT, signal.SIG_IGN)
     signal.signal(signal.SIGBREAK, signal.SIG_IGN)
+
+
+def call_when_stdin_closes(callback: Callable[[], None]) -> None:
+    """Call callback from a new thread once the pipe on stdin is closed.
+
+    Windows has no SIGTERM that a parent process can send, so the Windows
+    launcher keeps a pipe open on stdin of the processes it starts and closes
+    it to stop them gracefully. Call this before starting any child process.
+    """
+    # Windows gives each child process a duplicate of the standard handles,
+    # and a Python child cannot finish starting while this thread has a read
+    # pending on the same pipe. Only this thread keeps the pipe, the process
+    # and its children get NUL as stdin.
+    pipe = os.dup(0)
+    null = os.open(os.devnull, os.O_RDONLY)
+    os.dup2(null, 0)
+    os.close(null)
+    win32api.SetStdHandle(win32api.STD_INPUT_HANDLE, msvcrt.get_osfhandle(0))
+
+    def wait_for_eof() -> None:
+        try:
+            while os.read(pipe, 1024):
+                pass
+        except OSError:
+            pass
+        finally:
+            os.close(pipe)
+
+        callback()
+
+    threading.Thread(target=wait_for_eof, name="stdin_watch", daemon=True).start()
 
 
 def is_file_in_use(path: str) -> bool:

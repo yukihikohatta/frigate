@@ -51,7 +51,10 @@ class ServiceLog:
         if self.echo:
             try:
                 print(stamped, file=sys.stdout, flush=True)
-            except (OSError, ValueError):
+            except OSError:
+                # nothing shows the output anymore, its console was closed
+                self.echo = False
+            except ValueError:
                 pass
 
     def close(self) -> None:
