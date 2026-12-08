@@ -6,7 +6,6 @@ DB-lookup path. These are pure functions/DB lookups — no HTTP stack involved.
 
 import datetime
 import logging
-import os
 import unittest
 
 from peewee_migrate import Router
@@ -20,8 +19,9 @@ from frigate.api.media_auth import (
     resolve_media_uri,
 )
 from frigate.config import FrigateConfig
+from frigate.const import EXPORT_DIR
 from frigate.models import Event, Export, Recordings, ReviewSegment
-from frigate.test.const import TEST_DB, TEST_DB_CLEANUPS
+from frigate.test.const import TEST_DB, remove_test_db
 
 _CONFIG = {
     "mqtt": {"host": "mqtt"},
@@ -231,13 +231,7 @@ class TestExportResolution(unittest.TestCase):
         self.config = FrigateConfig(**_CONFIG)
 
     def tearDown(self):
-        if not self.db.is_closed():
-            self.db.close()
-        for f in TEST_DB_CLEANUPS:
-            try:
-                os.remove(f)
-            except OSError:
-                pass
+        remove_test_db(self.db)
 
     def _insert_export(self, export_id, camera, filename):
         Export.insert(
@@ -245,8 +239,8 @@ class TestExportResolution(unittest.TestCase):
             camera=camera,
             name=f"export-{export_id}",
             date=int(datetime.datetime.now().timestamp()),
-            video_path=f"/media/frigate/exports/{filename}",
-            thumb_path=f"/media/frigate/exports/{filename}.jpg",
+            video_path=f"{EXPORT_DIR}/{filename}",
+            thumb_path=f"{EXPORT_DIR}/{filename}.jpg",
             in_progress=False,
         ).execute()
 

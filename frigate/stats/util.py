@@ -13,7 +13,7 @@ import requests
 from requests.exceptions import RequestException
 
 from frigate.config import FrigateConfig
-from frigate.const import CACHE_DIR, CLIPS_DIR, RECORD_DIR
+from frigate.const import CACHE_DIR, CLIPS_DIR, IS_WINDOWS, RECORD_DIR
 from frigate.data_processing.types import DataProcessorMetrics
 from frigate.object_detection.base import ObjectDetectProcess
 from frigate.types import StatsTrackingTypes
@@ -38,6 +38,19 @@ from frigate.version import VERSION
 logger = logging.getLogger(__name__)
 
 HWACCEL_ERROR_COOLDOWN_SECONDS = 3600
+
+# the UI and integrations look up storage stats by the directories of the
+# container image, so Windows reports its own directories under those keys
+STORAGE_STATS_KEYS = {
+    RECORD_DIR: "/media/frigate/recordings",
+    CLIPS_DIR: "/media/frigate/clips",
+    CACHE_DIR: "/tmp/cache",
+}
+
+
+def storage_stats_key(path: str) -> str:
+    """Return the key the storage stats of a directory are reported under"""
+    return STORAGE_STATS_KEYS.get(path, path) if IS_WINDOWS else path
 
 
 def get_latest_version(config: FrigateConfig) -> str:
@@ -498,13 +511,15 @@ def stats_snapshot(
     }
 
     for path in [RECORD_DIR, CLIPS_DIR, CACHE_DIR]:
+        key = storage_stats_key(path)
+
         try:
             storage_stats = shutil.disk_usage(path)
         except (FileNotFoundError, OSError):
-            stats["service"]["storage"][path] = {}
+            stats["service"]["storage"][key] = {}
             continue
 
-        stats["service"]["storage"][path] = {
+        stats["service"]["storage"][key] = {
             "total": round(storage_stats.total / pow(2, 20), 1),
             "used": round(storage_stats.used / pow(2, 20), 1),
             "free": round(storage_stats.free / pow(2, 20), 1),

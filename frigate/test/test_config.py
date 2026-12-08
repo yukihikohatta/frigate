@@ -8,7 +8,7 @@ from pydantic import ValidationError
 from ruamel.yaml.constructor import DuplicateKeyError
 
 from frigate.config import BirdseyeModeEnum, FrigateConfig
-from frigate.const import MODEL_CACHE_DIR
+from frigate.const import IS_WINDOWS, MODEL_CACHE_DIR, bundled_model_path
 from frigate.detectors import DetectorTypeEnum
 from frigate.util.builtin import deep_merge
 from frigate.util.config import resolve_ffmpeg_path
@@ -105,8 +105,12 @@ class TestConfig(unittest.TestCase):
         assert frigate_config.detectors["openvino"].device is None
 
         assert frigate_config.model.path == "/etc/hosts"
-        assert frigate_config.detectors["cpu"].model.path == "/cpu_model.tflite"
-        assert frigate_config.detectors["edgetpu"].model.path == "/edgetpu_model.tflite"
+        assert frigate_config.detectors["cpu"].model.path == bundled_model_path(
+            "/cpu_model.tflite"
+        )
+        assert frigate_config.detectors["edgetpu"].model.path == bundled_model_path(
+            "/edgetpu_model.tflite"
+        )
         assert frigate_config.detectors["openvino"].model.path == "/etc/hosts"
 
     def test_invalid_mqtt_config(self):
@@ -1786,13 +1790,13 @@ class TestFfmpegPath(unittest.TestCase):
         }
 
     def test_custom_path_allowed(self):
-        config = deep_merge(
-            {"ffmpeg": {"path": "/usr/lib/jellyfin-ffmpeg"}}, self.minimal
-        )
+        # Windows uses its bundled build for Linux paths from a copied config
+        path = "C:/jellyfin-ffmpeg" if IS_WINDOWS else "/usr/lib/jellyfin-ffmpeg"
+        config = deep_merge({"ffmpeg": {"path": path}}, self.minimal)
         frigate_config = FrigateConfig(**config)
         self.assertEqual(
             frigate_config.cameras["back"].ffmpeg.ffmpeg_path,
-            "/usr/lib/jellyfin-ffmpeg/bin/ffmpeg",
+            f"{path}/bin/ffmpeg.exe" if IS_WINDOWS else f"{path}/bin/ffmpeg",
         )
 
     def test_unsafe_global_path_rejected(self):

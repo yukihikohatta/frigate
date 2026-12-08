@@ -16,6 +16,7 @@ from frigate.comms.inter_process import InterProcessRequestor
 from frigate.config import FfmpegConfig
 from frigate.const import (
     CLIPS_DIR,
+    IS_WINDOWS,
     MODEL_CACHE_DIR,
     PROCESS_PRIORITY_LOW,
     UPDATE_MODEL_STATE,
@@ -23,6 +24,7 @@ from frigate.const import (
 from frigate.log import redirect_output_to_logger, suppress_stderr_during
 from frigate.models import Event, Recordings, ReviewSegment
 from frigate.types import ModelStatusTypesEnum
+from frigate.util.config import bundled_ffmpeg_path
 from frigate.util.downloader import ModelDownloader
 from frigate.util.file import get_event_thumbnail_bytes, load_event_snapshot_image
 from frigate.util.image import (
@@ -394,7 +396,7 @@ def collect_state_classification_examples(
 
     # Step 3: Extract keyframes from recordings with crops applied
     keyframes = _extract_keyframes(
-        "/usr/lib/ffmpeg/8.0/bin/ffmpeg", timestamps, temp_dir, cameras
+        bundled_ffmpeg_path("8.0"), timestamps, temp_dir, cameras
     )
 
     # Step 4: Select 24 most visually distinct images (they're already cropped)
@@ -566,7 +568,9 @@ def _extract_keyframes(
         relative_time = timestamp - recording.start_time
 
         try:
-            config = FfmpegConfig(path="/usr/lib/ffmpeg/8.0")
+            config = FfmpegConfig(
+                path="default" if IS_WINDOWS else "/usr/lib/ffmpeg/8.0"
+            )
             image_data = get_image_from_recording(
                 config,
                 recording.path,

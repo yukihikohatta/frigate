@@ -20,7 +20,12 @@ from typing import TYPE_CHECKING, Any
 import numpy as np
 from ruamel.yaml import YAML
 
-from frigate.const import REGEX_HTTP_CAMERA_USER_PASS, REGEX_RTSP_CAMERA_USER_PASS
+from frigate.const import (
+    IS_WINDOWS,
+    REGEX_HTTP_CAMERA_USER_PASS,
+    REGEX_RTSP_CAMERA_USER_PASS,
+    bundled_model_path,
+)
 
 if TYPE_CHECKING:
     from frigate.config import CameraConfig
@@ -164,7 +169,7 @@ def load_labels(
     if path is None:
         return {}
 
-    with open(path, encoding=encoding) as f:
+    with open(bundled_model_path(path), encoding=encoding) as f:
         labels = {index: "unknown" for index in range(prefill)}
         lines = f.readlines()
         if not lines:
@@ -380,6 +385,30 @@ def clear_and_unlink(file: Path, missing_ok: bool = True) -> None:
         pass
 
     file.unlink(missing_ok=missing_ok)
+
+
+def unlink_if_not_in_use(
+    file: Path, clear: bool = False, missing_ok: bool = True
+) -> bool:
+    """Delete a file, returning False when Windows reports it is in use.
+
+    Windows cannot delete a file that another process opened without delete
+    sharing, such as an ffmpeg export reading a recording. Callers keep the
+    database row of such a file so that their next run deletes it.
+    """
+    try:
+        if clear:
+            clear_and_unlink(file, missing_ok)
+        else:
+            file.unlink(missing_ok=missing_ok)
+    except PermissionError as e:
+        if not IS_WINDOWS:
+            raise
+
+        logger.warning("Unable to delete %s while it is in use: %s", file, e)
+        return False
+
+    return True
 
 
 def empty_and_close_queue(q):

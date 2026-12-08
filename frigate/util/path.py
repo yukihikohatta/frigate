@@ -4,7 +4,7 @@ import os
 
 from pathvalidate import ValidationError, sanitize_filename, sanitize_filepath
 
-from frigate.const import TRIGGER_DIR
+from frigate.const import TRIGGER_DIR, normalize_path
 
 # Components that name a directory relative to its parent instead of a child.
 # pathvalidate strips separators and reserved characters but leaves these
@@ -87,7 +87,8 @@ def safe_join(base: str, *parts: str | None) -> str | None:
     if not is_contained_in(resolved, base):
         return None
 
-    return resolved
+    # normpath uses backslashes on Windows
+    return normalize_path(resolved)
 
 
 def sanitize_contained_path(path: str | None, base: str) -> str | None:

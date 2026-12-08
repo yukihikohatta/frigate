@@ -2,6 +2,7 @@
 
 import datetime
 import logging
+import mmap
 import subprocess as sp
 import threading
 from abc import ABC, abstractmethod
@@ -13,6 +14,8 @@ from typing import Any, AnyStr
 import cv2
 import numpy as np
 from unidecode import unidecode
+
+from frigate.const import IS_WINDOWS
 
 logger = logging.getLogger(__name__)
 
@@ -1050,6 +1053,16 @@ class UntrackedSharedMemory(_mpshm.SharedMemory):
                 _mprt.unregister(self._name, "shared_memory")
 
 
+def shm_size_matches(shm_size: int, required: int) -> bool:
+    """Check whether a shared memory segment has the size a frame needs."""
+    if IS_WINDOWS:
+        # Windows reports the size of an existing named segment rounded up
+        # to whole pages
+        return required <= shm_size < required + mmap.PAGESIZE
+
+    return shm_size == required
+
+
 class SharedMemoryFrameManager(FrameManager):
     def __init__(self):
         self.shm_store: dict[str, UntrackedSharedMemory] = {}
@@ -1083,7 +1096,7 @@ class SharedMemoryFrameManager(FrameManager):
         try:
             required = int(np.prod(shape))
             shm = self.shm_store.get(name)
-            if shm is not None and shm.size != required:
+            if shm is not None and not shm_size_matches(shm.size, required):
                 # stale cached ref from a same-name recreate — drop and reopen
                 try:
                     shm.close()
@@ -1093,7 +1106,7 @@ class SharedMemoryFrameManager(FrameManager):
                 shm = None
             if shm is None:
                 shm = UntrackedSharedMemory(name=name)
-                if shm.size != required:
+                if not shm_size_matches(shm.size, required):
                     # mid-recreate: OS segment doesn't match shape yet; skip
                     try:
                         shm.close()

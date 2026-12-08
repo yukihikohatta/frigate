@@ -8,7 +8,9 @@ from typing import Any
 
 import zmq
 
-SOCKET_PUB_SUB = "ipc:///tmp/cache/config"
+from frigate.const import zmq_endpoint
+
+SOCKET_PUB_SUB = zmq_endpoint("config")
 
 
 class ConfigPublisher:

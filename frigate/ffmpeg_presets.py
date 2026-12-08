@@ -8,10 +8,12 @@ from typing import Any
 from frigate.const import (
     FFMPEG_HVC1_ARGS,
     FFMPEG_HWACCEL_AMF,
+    FFMPEG_HWACCEL_D3D11VA,
     FFMPEG_HWACCEL_NVIDIA,
     FFMPEG_HWACCEL_RKMPP,
     FFMPEG_HWACCEL_VAAPI,
     FFMPEG_HWACCEL_VULKAN,
+    IS_WINDOWS,
     LIBAVFORMAT_VERSION_MAJOR,
 )
 from frigate.util.services import vainfo_hwaccel
@@ -55,6 +57,10 @@ class LibvaGpuSelector:
 
     def get_gpu_arg(self, preset: str, gpu: int) -> str:
         if "nvidia" in preset:
+            return str(gpu)
+
+        if IS_WINDOWS:
+            # Windows selects a GPU by its DirectX adapter index
             return str(gpu)
 
         if self._valid_gpus is None:
@@ -206,6 +212,39 @@ PRESETS_HW_ACCEL_ENCODE_TIMELAPSE[f"{FFMPEG_HWACCEL_RKMPP}-no-dump_extra"] = (
 PRESETS_HW_ACCEL_ENCODE_TIMELAPSE["preset-rk-h264"] = PRESETS_HW_ACCEL_ENCODE_TIMELAPSE[
     FFMPEG_HWACCEL_RKMPP
 ]
+
+if IS_WINDOWS:
+    # Direct3D 11 decoding works with any GPU vendor on Windows. Only the frames
+    # that the fps filter keeps are copied to system memory and scaled there:
+    # scale_d3d11 and vpp_qsv cannot allocate their output frames with the
+    # drivers of older Intel GPUs.
+    _WINDOWS_SCALE = "-r {0} -vf fps={0},hwdownload,format=nv12,scale={1}:{2}"
+    PRESETS_HW_ACCEL_DECODE[FFMPEG_HWACCEL_D3D11VA] = (
+        "-hwaccel_flags allow_profile_mismatch -hwaccel d3d11va "
+        "-hwaccel_device {3} -hwaccel_output_format d3d11"
+    )
+    PRESETS_HW_ACCEL_SCALE[FFMPEG_HWACCEL_D3D11VA] = _WINDOWS_SCALE
+
+    # ffmpeg 8 has no -load_plugin and the qsv hwaccel needs its decoder named
+    PRESETS_HW_ACCEL_DECODE["preset-intel-qsv-h264"] = (
+        "-hwaccel qsv -qsv_device {3} -hwaccel_output_format qsv -c:v h264_qsv "
+        "-bsf:v dump_extra"
+    )
+    PRESETS_HW_ACCEL_DECODE["preset-intel-qsv-h265"] = (
+        "-hwaccel qsv -qsv_device {3} -hwaccel_output_format qsv -c:v hevc_qsv "
+        "-bsf:v dump_extra"
+    )
+    PRESETS_HW_ACCEL_SCALE["preset-intel-qsv-h264"] = _WINDOWS_SCALE
+    PRESETS_HW_ACCEL_SCALE["preset-intel-qsv-h265"] = _WINDOWS_SCALE
+
+    # Windows has no VAAPI, so configurations written for Linux decode with
+    # Direct3D 11 and encode in software
+    PRESETS_HW_ACCEL_DECODE[FFMPEG_HWACCEL_VAAPI] = PRESETS_HW_ACCEL_DECODE[
+        FFMPEG_HWACCEL_D3D11VA
+    ]
+    PRESETS_HW_ACCEL_SCALE[FFMPEG_HWACCEL_VAAPI] = _WINDOWS_SCALE
+    PRESETS_HW_ACCEL_ENCODE_BIRDSEYE.pop(FFMPEG_HWACCEL_VAAPI, None)
+    PRESETS_HW_ACCEL_ENCODE_TIMELAPSE.pop(FFMPEG_HWACCEL_VAAPI, None)
 
 # encoding of previews is only done on CPU due to comparable encode times and better quality from libx264
 PRESETS_HW_ACCEL_ENCODE_PREVIEW = {

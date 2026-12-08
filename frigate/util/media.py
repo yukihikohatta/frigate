@@ -15,8 +15,11 @@ from frigate.const import (
     CLIPS_DIR,
     DEFAULT_FFMPEG_VERSION,
     EXPORT_DIR,
+    IS_WINDOWS,
     RECORD_DIR,
     THUMB_DIR,
+    join_path,
+    normalize_path,
 )
 from frigate.models import (
     Event,
@@ -33,11 +36,16 @@ logger = logging.getLogger(__name__)
 # Safety threshold - abort if more than 50% of files would be deleted
 SAFETY_THRESHOLD = 0.5
 
-FFPROBE_PATH = (
-    f"/usr/lib/ffmpeg/{DEFAULT_FFMPEG_VERSION}/bin/ffprobe"
-    if DEFAULT_FFMPEG_VERSION
-    else "ffprobe"
-)
+if IS_WINDOWS:
+    from frigate.util.config import resolve_ffmpeg_path
+
+    FFPROBE_PATH = resolve_ffmpeg_path("default", "ffprobe")
+else:
+    FFPROBE_PATH = (
+        f"/usr/lib/ffmpeg/{DEFAULT_FFMPEG_VERSION}/bin/ffprobe"
+        if DEFAULT_FFMPEG_VERSION
+        else "ffprobe"
+    )
 
 
 @dataclass
@@ -195,15 +203,15 @@ def sync_recordings(
             # get recording files from last 36 hours
             hour_check = f"{RECORD_DIR}/{check_point.strftime('%Y-%m-%d/%H')}"
             files_on_disk = {
-                os.path.join(root, file)
+                join_path(root, file)
                 for root, _, files in os.walk(RECORD_DIR)
                 for file in files
-                if root > hour_check
+                if normalize_path(root) > hour_check
             }
         else:
             # get all recordings files on disk and put them in a set
             files_on_disk = {
-                os.path.join(root, file)
+                join_path(root, file)
                 for root, _, files in os.walk(RECORD_DIR)
                 for file in files
             }
@@ -278,7 +286,7 @@ def sync_event_snapshots(dry_run: bool = False, force: bool = False) -> SyncResu
         snapshot_files: list[tuple[str, str]] = []  # (full_path, base_name)
         if os.path.isdir(CLIPS_DIR):
             for file in os.listdir(CLIPS_DIR):
-                file_path = os.path.join(CLIPS_DIR, file)
+                file_path = join_path(CLIPS_DIR, file)
                 if os.path.isfile(file_path) and file.endswith(
                     (".jpg", "-clean.webp", "-clean.png")
                 ):
@@ -369,13 +377,13 @@ def sync_event_thumbnails(dry_run: bool = False, force: bool = False) -> SyncRes
         ] = []  # (full_path, camera, event_id)
         if os.path.isdir(THUMB_DIR):
             for camera_dir in os.listdir(THUMB_DIR):
-                camera_path = os.path.join(THUMB_DIR, camera_dir)
+                camera_path = join_path(THUMB_DIR, camera_dir)
                 if not os.path.isdir(camera_path):
                     continue
                 for file in os.listdir(camera_path):
                     if file.endswith(".webp"):
                         event_id = file[:-5]  # Remove .webp
-                        file_path = os.path.join(camera_path, file)
+                        file_path = join_path(camera_path, file)
                         thumbnail_files.append((file_path, camera_dir, event_id))
 
         result.files_checked = len(thumbnail_files)
@@ -458,12 +466,12 @@ def sync_review_thumbnails(dry_run: bool = False, force: bool = False) -> SyncRe
         )
 
         # Find review thumbnail files on disk
-        review_dir = os.path.join(CLIPS_DIR, "review")
+        review_dir = join_path(CLIPS_DIR, "review")
         thumbnail_files: list[str] = []
         if os.path.isdir(review_dir):
             for file in os.listdir(review_dir):
                 if file.startswith("thumb-") and file.endswith(".webp"):
-                    file_path = os.path.join(review_dir, file)
+                    file_path = join_path(review_dir, file)
                     thumbnail_files.append(file_path)
 
         result.files_checked = len(thumbnail_files)
@@ -534,16 +542,16 @@ def sync_previews(dry_run: bool = False, force: bool = False) -> SyncResult:
         preview_paths = set(p.path for p in Previews.select(Previews.path) if p.path)
 
         # Find preview files on disk
-        previews_dir = os.path.join(CLIPS_DIR, "previews")
+        previews_dir = join_path(CLIPS_DIR, "previews")
         preview_files: list[str] = []
         if os.path.isdir(previews_dir):
             for camera_dir in os.listdir(previews_dir):
-                camera_path = os.path.join(previews_dir, camera_dir)
+                camera_path = join_path(previews_dir, camera_dir)
                 if not os.path.isdir(camera_path):
                     continue
                 for file in os.listdir(camera_path):
                     if file.endswith(".mp4"):
-                        file_path = os.path.join(camera_path, file)
+                        file_path = join_path(camera_path, file)
                         preview_files.append(file_path)
 
         result.files_checked = len(preview_files)
@@ -623,16 +631,16 @@ def sync_exports(dry_run: bool = False, force: bool = False) -> SyncResult:
         if os.path.isdir(EXPORT_DIR):
             for file in os.listdir(EXPORT_DIR):
                 if file.endswith(".mp4"):
-                    file_path = os.path.join(EXPORT_DIR, file)
+                    file_path = join_path(EXPORT_DIR, file)
                     export_files.append(file_path)
 
         # Find export thumbnail files on disk
-        export_thumb_dir = os.path.join(CLIPS_DIR, "export")
+        export_thumb_dir = join_path(CLIPS_DIR, "export")
         thumb_files: list[str] = []
         if os.path.isdir(export_thumb_dir):
             for file in os.listdir(export_thumb_dir):
                 if file.endswith(".jpg"):
-                    file_path = os.path.join(export_thumb_dir, file)
+                    file_path = join_path(export_thumb_dir, file)
                     thumb_files.append(file_path)
 
         result.files_checked = len(export_files) + len(thumb_files)

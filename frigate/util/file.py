@@ -1,7 +1,6 @@
 """Path and file utilities."""
 
 import base64
-import fcntl
 import logging
 import os
 import time
@@ -12,11 +11,33 @@ from typing import Any
 import cv2
 from numpy import ndarray
 
-from frigate.const import CLIPS_DIR, THUMB_DIR
+from frigate.const import CLIPS_DIR, IS_WINDOWS, THUMB_DIR
 from frigate.models import Event
 from frigate.util.image import get_snapshot_bytes, relative_box_to_absolute
 
 logger = logging.getLogger(__name__)
+
+if IS_WINDOWS:
+    import msvcrt
+
+    def _try_lock(fd: int) -> None:
+        """Lock the first byte of the file, raising OSError if it is held."""
+        os.lseek(fd, 0, os.SEEK_SET)
+        msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+
+    def _unlock(fd: int) -> None:
+        os.lseek(fd, 0, os.SEEK_SET)
+        msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
+
+else:
+    import fcntl
+
+    def _try_lock(fd: int) -> None:
+        """Lock the file, raising OSError if it is held."""
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+    def _unlock(fd: int) -> None:
+        fcntl.flock(fd, fcntl.LOCK_UN)
 
 
 def get_event_thumbnail_bytes(event: Event) -> bytes | None:
@@ -396,7 +417,7 @@ class FileLock:
             start_time = time.time()
             while time.time() - start_time < timeout:
                 try:
-                    fcntl.flock(self._fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    _try_lock(self._fd)
                     self._acquired = True
                     logger.debug(f"Acquired lock: {self.lock_path}")
                     return True
@@ -439,7 +460,7 @@ class FileLock:
             # Close file descriptor and release fcntl lock
             if self._fd is not None:
                 try:
-                    fcntl.flock(self._fd, fcntl.LOCK_UN)
+                    _unlock(self._fd)
                     os.close(self._fd)
                 except Exception as e:
                     logger.warning(f"Error closing lock file descriptor: {e}")
@@ -448,8 +469,14 @@ class FileLock:
 
             # Remove lock file
             if self.lock_path.exists():
-                self.lock_path.unlink()
-                logger.debug(f"Released lock: {self.lock_path}")
+                try:
+                    self.lock_path.unlink()
+                    logger.debug(f"Released lock: {self.lock_path}")
+                except PermissionError:
+                    # on Windows the file cannot be removed while another
+                    # process waiting for the lock has it open
+                    if not IS_WINDOWS:
+                        raise
 
         except FileNotFoundError:
             # Lock file already removed, that's fine

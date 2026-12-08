@@ -1,23 +1,78 @@
 import argparse
 import faulthandler
 import multiprocessing as mp
+import os
 import signal
 import sys
 import threading
+import time
 
 import ruamel.yaml
 from pydantic import ValidationError
 
 from frigate.app import FrigateApp
 from frigate.config import FrigateConfig
+from frigate.const import IS_WINDOWS
 from frigate.log import setup_logging
 from frigate.util.config import find_config_file
 
 
+def watch_stdin_for_stop() -> None:
+    """Request a graceful shutdown when stdin is closed.
+
+    Windows has no SIGTERM that a supervisor can deliver, so the Windows
+    launcher keeps a pipe open on stdin and closes it to stop Frigate. The
+    SIGINT raised here runs uvicorn's handler, which unwinds FrigateApp.start()
+    into FrigateApp.stop() just like Ctrl+C does.
+    """
+    import ctypes
+    import msvcrt
+
+    # Windows gives each child process a duplicate of the standard handles,
+    # and a Python child cannot finish starting while this thread has a read
+    # pending on the same pipe. Only this thread keeps the pipe, the process
+    # and its children get NUL as stdin.
+    pipe = os.dup(0)
+    null = os.open(os.devnull, os.O_RDONLY)
+    os.dup2(null, 0)
+    os.close(null)
+    ctypes.WinDLL("kernel32").SetStdHandle(-10, msvcrt.get_osfhandle(0))
+
+    def wait_for_eof() -> None:
+        try:
+            while os.read(pipe, 1024):
+                pass
+        except OSError:
+            pass
+
+        # repeat in case the first one lands before uvicorn has installed its
+        # handler; a later one makes uvicorn stop waiting on open connections
+        while True:
+            signal.raise_signal(signal.SIGINT)
+            time.sleep(15)
+
+    threading.Thread(target=wait_for_eof, name="stdin_watch", daemon=True).start()
+
+
 def main() -> None:
-    # Fork this manager so the forkserver does not start until the first
-    # worker process, after the config has applied environment_vars.
-    manager = mp.get_context("fork").Manager()
+    if IS_WINDOWS:
+        from frigate.util.windows import kill_children_on_exit
+
+        # Windows does not end child processes with their parent, so tie the
+        # manager, the Frigate processes and ffmpeg to this process
+        kill_children_on_exit()
+
+        # before any child process starts, see watch_stdin_for_stop
+        if os.environ.get("FRIGATE_STOP_ON_STDIN_EOF") == "1":
+            watch_stdin_for_stop()
+
+        # Windows only supports spawn, which also re-imports this module in
+        # each child, so the manager is created here rather than at import.
+        manager = mp.get_context("spawn").Manager()
+    else:
+        # Fork this manager so the forkserver does not start until the first
+        # worker process, after the config has applied environment_vars.
+        manager = mp.get_context("fork").Manager()
     faulthandler.enable()
 
     # Setup the logging thread
@@ -31,6 +86,10 @@ def main() -> None:
 
     # Make sure we exit cleanly on SIGTERM.
     signal.signal(signal.SIGTERM, lambda sig, frame: sys.exit())
+
+    if IS_WINDOWS:
+        # Ctrl+Break in a console behaves like Ctrl+C
+        signal.signal(signal.SIGBREAK, lambda sig, frame: stop_event.set())
 
     # Parse the cli arguments.
     parser = argparse.ArgumentParser(
@@ -118,7 +177,10 @@ def main() -> None:
     FrigateApp(config, manager, stop_event).start()
 
 
-if __name__ == "__main__":
+if __name__ == "__main__" and IS_WINDOWS:
+    mp.set_start_method("spawn", force=True)
+    main()
+elif __name__ == "__main__":
     mp.set_forkserver_preload(
         [
             # Standard library and core dependencies

@@ -12,7 +12,6 @@ per-camera authorization the regular API enforces via `require_camera_access`.
 from __future__ import annotations
 
 import logging
-import os
 import re
 from enum import Enum
 from urllib.parse import unquote
@@ -20,7 +19,7 @@ from urllib.parse import unquote
 from peewee import DoesNotExist
 
 from frigate.config import FrigateConfig
-from frigate.const import EXPORT_DIR
+from frigate.const import EXPORT_DIR, join_path
 from frigate.models import Export, User
 
 logger = logging.getLogger(__name__)
@@ -235,7 +234,7 @@ def _resolve_export(
         return MediaAuthResolution.UNRESOLVED_MEDIA, None
 
     filename = parts[1]
-    full_path = os.path.join(EXPORT_DIR, filename)
+    full_path = join_path(EXPORT_DIR, filename)
     try:
         export = Export.get(Export.video_path == full_path)
         return MediaAuthResolution.CAMERA, export.camera

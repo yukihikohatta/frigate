@@ -4,6 +4,7 @@ import unittest
 from types import SimpleNamespace
 from unittest import mock
 
+from frigate.const import IS_WINDOWS
 from frigate.jobs.motion_search_decode import (
     KEYFRAME_MAX_GAP_SECONDS,
     build_vod_decode_command,
@@ -29,7 +30,8 @@ class TestResolveMotionDecodeArgs(unittest.TestCase):
     def test_vaapi_preset_is_accelerated(self):
         args = resolve_motion_decode_args(_fake_camera_config("preset-vaapi"))
         self.assertIn("-hwaccel", args)
-        self.assertIn("vaapi", args)
+        # Windows has no VAAPI, the preset decodes with D3D11VA there
+        self.assertIn("d3d11va" if IS_WINDOWS else "vaapi", args)
 
     def test_non_nv12_preset_falls_back_to_software(self):
         # rkmpp produces drm_prime surfaces that do not download to nv12, so it

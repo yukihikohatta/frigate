@@ -14,7 +14,7 @@ from playhouse.sqlite_ext import SqliteExtDatabase
 from frigate.config import CameraConfig, FrigateConfig, RetainModeEnum
 from frigate.const import CACHE_DIR, CLIPS_DIR, MAX_WAL_SIZE, RECORD_DIR
 from frigate.models import Previews, Recordings, ReviewSegment, UserReviewStatus
-from frigate.util.builtin import clear_and_unlink
+from frigate.util.builtin import unlink_if_not_in_use
 from frigate.util.media import remove_empty_directories
 
 logger = logging.getLogger(__name__)
@@ -34,7 +34,7 @@ class RecordingCleanup(threading.Thread):
             logger.debug(f"Checking preview {p}.")
             if p.stat().st_mtime < (datetime.datetime.now().timestamp() - 60 * 60):
                 logger.debug("Deleting preview.")
-                clear_and_unlink(p)
+                unlink_if_not_in_use(p, clear=True)
 
     def clean_tmp_clips(self) -> None:
         """delete any clips in the cache that are more than 1 hour old."""
@@ -42,7 +42,7 @@ class RecordingCleanup(threading.Thread):
             logger.debug(f"Checking tmp clip {p}.")
             if p.stat().st_mtime < (datetime.datetime.now().timestamp() - 60 * 60):
                 logger.debug("Deleting tmp clip.")
-                clear_and_unlink(p)
+                unlink_if_not_in_use(p, clear=True)
 
     def truncate_wal(self) -> None:
         """check if the WAL needs to be manually truncated."""
@@ -88,14 +88,14 @@ class RecordingCleanup(threading.Thread):
         )
 
         maybe_empty_dirs = set()
-        thumbs_to_delete = list(map(lambda x: x[1], expired_reviews))
-        for thumb_path in thumbs_to_delete:
+        deleted_reviews_list = []
+        for review_id, thumb_path in expired_reviews:
             thumb_path = Path(thumb_path)
-            thumb_path.unlink(missing_ok=True)
+            if unlink_if_not_in_use(thumb_path):
+                deleted_reviews_list.append(review_id)
             maybe_empty_dirs.add(thumb_path.parent)
 
         max_deletes = 100000
-        deleted_reviews_list = list(map(lambda x: x[0], expired_reviews))
         for i in range(0, len(deleted_reviews_list), max_deletes):
             ReviewSegment.delete().where(
                 ReviewSegment.id << deleted_reviews_list[i : i + max_deletes]
@@ -200,8 +200,8 @@ class RecordingCleanup(threading.Thread):
                 or (mode == RetainModeEnum.active_objects and recording.objects == 0)
             ):
                 recording_path = Path(recording.path)
-                recording_path.unlink(missing_ok=True)
-                deleted_recordings.add(recording.id)
+                if unlink_if_not_in_use(recording_path):
+                    deleted_recordings.add(recording.id)
                 maybe_empty_dirs.add(recording_path.parent)
             else:
                 kept_recordings.append((recording.start_time, recording.end_time))
@@ -264,8 +264,8 @@ class RecordingCleanup(threading.Thread):
             # Delete previews without any relevant recordings
             if not keep:
                 preview_path = Path(preview.path)
-                preview_path.unlink(missing_ok=True)
-                deleted_previews.add(preview.id)
+                if unlink_if_not_in_use(preview_path):
+                    deleted_previews.add(preview.id)
                 maybe_empty_dirs.add(preview_path.parent)
 
         # expire previews
@@ -310,8 +310,8 @@ class RecordingCleanup(threading.Thread):
         deleted_recordings = set()
         for recording in no_camera_recordings:
             recording_path = Path(recording.path)
-            recording_path.unlink(missing_ok=True)
-            deleted_recordings.add(recording.id)
+            if unlink_if_not_in_use(recording_path):
+                deleted_recordings.add(recording.id)
             maybe_empty_dirs.add(recording_path.parent)
 
         logger.debug(f"Expiring {len(deleted_recordings)} recordings")

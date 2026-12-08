@@ -439,7 +439,7 @@ class TestSaveThumbnailFromPreviewFrames(unittest.TestCase):
         ):
             result = exporter.save_thumbnail(exporter.export_id)
 
-        assert result == thumb_target
+        assert os.path.normpath(result) == os.path.normpath(thumb_target)
         assert os.path.isfile(thumb_target)
         with open(thumb_target, "rb") as f, open(prior, "rb") as src:
             assert f.read() == src.read()
@@ -475,7 +475,7 @@ class TestSaveThumbnailFromPreviewFrames(unittest.TestCase):
         ):
             result = exporter.save_thumbnail(exporter.export_id)
 
-        assert result == thumb_target
+        assert os.path.normpath(result) == os.path.normpath(thumb_target)
         with open(thumb_target, "rb") as f, open(in_window, "rb") as src:
             assert f.read() == src.read()
 

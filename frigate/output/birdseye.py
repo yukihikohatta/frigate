@@ -17,8 +17,15 @@ import numpy as np
 
 from frigate.comms.inter_process import InterProcessRequestor
 from frigate.config import BirdseyeModeEnum, FfmpegConfig, FrigateConfig
-from frigate.const import BASE_DIR, BIRDSEYE_PIPE, INSTALL_DIR, UPDATE_BIRDSEYE_LAYOUT
+from frigate.const import (
+    BASE_DIR,
+    BIRDSEYE_PIPE,
+    INSTALL_DIR,
+    IS_WINDOWS,
+    UPDATE_BIRDSEYE_LAYOUT,
+)
 from frigate.output.ws_auth import ws_has_camera_access
+from frigate.util.ffmpeg import POPEN_NEW_SESSION_ARGS
 from frigate.util.image import (
     SharedMemoryFrameManager,
     copy_yuv_to_position,
@@ -131,9 +138,16 @@ class FFMpegConverter(threading.Thread):
         self.input_queue = input_queue
         self.stop_event = stop_event
         self.bd_pipe: int | None = None
+        self.bd_pipe_writer: Any = None
 
         if birdseye_rtsp:
-            self.recreate_birdseye_pipe()
+            if IS_WINDOWS:
+                from frigate.util.windows import NamedPipeWriter
+
+                # Windows has no FIFOs, go2rtc reads from a named pipe
+                self.bd_pipe_writer = NamedPipeWriter(BIRDSEYE_PIPE, 1 << 20)
+            else:
+                self.recreate_birdseye_pipe()
 
         ffmpeg_cmd = [
             ffmpeg.ffmpeg_path,
@@ -167,7 +181,7 @@ class FFMpegConverter(threading.Thread):
             stdout=sp.PIPE,
             stderr=sp.DEVNULL,
             stdin=sp.PIPE,
-            start_new_session=True,
+            **POPEN_NEW_SESSION_ARGS,
         )
 
     def recreate_birdseye_pipe(self) -> None:
@@ -187,7 +201,9 @@ class FFMpegConverter(threading.Thread):
         assert self.process.stdin is not None
         self.process.stdin.write(b)
 
-        if self.bd_pipe:
+        if self.bd_pipe_writer is not None:
+            self.bd_pipe_writer.write(b)
+        elif self.bd_pipe:
             try:
                 os.write(self.bd_pipe, b)
                 self.reading_birdseye = True
@@ -210,6 +226,9 @@ class FFMpegConverter(threading.Thread):
             return False
 
     def exit(self) -> None:
+        if self.bd_pipe_writer is not None:
+            self.bd_pipe_writer.close()
+
         if self.bd_pipe:
             os.close(self.bd_pipe)
 
@@ -852,7 +871,8 @@ class Birdseye:
         frame_bytes = self.birdseye_manager.frame.tobytes()
 
         if self.config.birdseye.restream:
-            self.birdseye_buffer[:] = frame_bytes
+            # the segment can be larger than the frame on Windows
+            self.birdseye_buffer[: len(frame_bytes)] = frame_bytes
 
         try:
             self.input.put_nowait(frame_bytes)

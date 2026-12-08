@@ -14,7 +14,7 @@ from setproctitle import setproctitle
 
 import frigate.log
 from frigate.config.logger import LoggerConfig
-from frigate.const import CONFIG_DIR
+from frigate.const import CONFIG_DIR, IS_WINDOWS
 
 
 class BaseProcess(mp.Process):
@@ -55,7 +55,19 @@ class FrigateProcess(BaseProcess):
         self.__memray_tracker = None
 
     def pre_run_setup(self, logConfig: LoggerConfig | None = None) -> None:
-        os.nice(self.priority)
+        if IS_WINDOWS:
+            from frigate.util.windows import (
+                ignore_console_interrupts,
+                kill_children_on_exit,
+                set_nice,
+            )
+
+            set_nice(self.priority)
+            ignore_console_interrupts()
+            kill_children_on_exit()
+        else:
+            os.nice(self.priority)
+
         setproctitle(self.name)
         threading.current_thread().name = f"process:{self.name}"
         faulthandler.enable()

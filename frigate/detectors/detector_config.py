@@ -6,10 +6,14 @@ from enum import Enum
 from typing import Any
 
 import requests
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 from pydantic.fields import PrivateAttr
 
-from frigate.const import DEFAULT_ATTRIBUTE_LABEL_MAP, MODEL_CACHE_DIR
+from frigate.const import (
+    DEFAULT_ATTRIBUTE_LABEL_MAP,
+    MODEL_CACHE_DIR,
+    bundled_model_path,
+)
 from frigate.plus import PlusApi
 from frigate.util.builtin import generate_color_palette, load_labels
 
@@ -100,6 +104,11 @@ class ModelConfig(BaseModel):
     _all_attributes: list[str] = PrivateAttr()
     _all_attribute_logos: list[str] = PrivateAttr()
     _model_hash: str = PrivateAttr()
+
+    @field_validator("path", "labelmap_path")
+    @classmethod
+    def resolve_bundled_path(cls, v: str | None) -> str | None:
+        return bundled_model_path(v) if v else v
 
     @property
     def merged_labelmap(self) -> dict[int, str]:

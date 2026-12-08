@@ -47,7 +47,12 @@ from frigate.config.camera.updater import (
     CameraConfigUpdateEnum,
     CameraConfigUpdateTopic,
 )
-from frigate.const import REDACTED_CREDENTIAL_SENTINEL
+from frigate.const import (
+    FFMPEG_HWACCEL_D3D11VA,
+    IS_WINDOWS,
+    LOG_DIR,
+    REDACTED_CREDENTIAL_SENTINEL,
+)
 from frigate.ffmpeg_presets import FFMPEG_HWACCEL_VAAPI, _gpu_selector
 from frigate.genai import PROVIDERS, load_providers
 from frigate.jobs.media_sync import (
@@ -170,8 +175,10 @@ def metrics(request: Request):
     """Expose Prometheus metrics endpoint and update metrics with latest stats"""
     # Retrieve the latest statistics and update the Prometheus metrics
     stats = request.app.stats_emitter.get_latest_stats()
-    # query DB for count of events by camera, label
-    event_counts: list[dict[str, Any]] = (
+    # query DB for count of events by camera, label. The rows are copied
+    # because the metrics collector keeps them, and a kept query would keep
+    # its database connection open.
+    event_counts: list[dict[str, Any]] = list(
         Event.select(Event.camera, Event.label, fn.Count())
         .group_by(Event.camera, Event.label)
         .dicts()
@@ -427,7 +434,14 @@ def ffmpeg_presets():
     machine = platform.machine().lower()
     is_arm64 = machine in ("aarch64", "arm64", "armv8", "armv7l")
 
-    if is_arm64:
+    if IS_WINDOWS:
+        hwaccel_presets = [
+            FFMPEG_HWACCEL_D3D11VA,
+            "preset-intel-qsv-h264",
+            "preset-intel-qsv-h265",
+            "preset-nvidia",
+        ]
+    elif is_arm64:
         hwaccel_presets = [
             "preset-rpi-64-h264",
             "preset-rpi-64-h265",
@@ -1166,9 +1180,9 @@ async def logs(
             yield "Log file not found.\n"
 
     log_locations = {
-        "frigate": "/dev/shm/logs/frigate/current",
-        "go2rtc": "/dev/shm/logs/go2rtc/current",
-        "nginx": "/dev/shm/logs/nginx/current",
+        "frigate": f"{LOG_DIR}/frigate/current",
+        "go2rtc": f"{LOG_DIR}/go2rtc/current",
+        "nginx": f"{LOG_DIR}/nginx/current",
     }
     service_location = log_locations.get(service)
 

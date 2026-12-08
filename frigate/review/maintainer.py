@@ -28,6 +28,7 @@ from frigate.const import (
     CLEAR_ONGOING_REVIEW_SEGMENTS,
     CLIPS_DIR,
     UPSERT_REVIEW_SEGMENT,
+    join_path,
 )
 from frigate.models import ReviewSegment
 from frigate.review.types import SeverityEnum
@@ -74,7 +75,7 @@ class PendingReviewSegment:
         )
         self.has_frame = False
         self.frame_active_count = 0
-        self.frame_path = os.path.join(
+        self.frame_path = join_path(
             CLIPS_DIR, f"review/thumb-{self.camera}-{self.id}.webp"
         )
 

@@ -9,6 +9,7 @@ from typing import Any
 
 from frigate.config import CameraConfig, FfmpegConfig, FrigateConfig
 from frigate.output.ws_auth import ws_has_camera_access
+from frigate.util.ffmpeg import POPEN_NEW_SESSION_ARGS
 
 logger = logging.getLogger(__name__)
 
@@ -63,7 +64,7 @@ class FFMpegConverter(threading.Thread):
             stdout=sp.PIPE,
             stderr=sp.DEVNULL,
             stdin=sp.PIPE,
-            start_new_session=True,
+            **POPEN_NEW_SESSION_ARGS,
         )
 
     def __write(self, b: bytes) -> None:

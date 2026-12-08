@@ -7,6 +7,8 @@ import regex
 from peewee import DatabaseError
 from playhouse.sqliteq import SqliteQueueDatabase
 
+from frigate.const import IS_WINDOWS
+
 logger = logging.getLogger(__name__)
 
 REGEXP_TIMEOUT_SECONDS = 1.0
@@ -17,8 +19,14 @@ class SqliteVecQueueDatabase(SqliteQueueDatabase):
         self, *args: Any, load_vec_extension: bool = False, **kwargs: Any
     ) -> None:
         self.load_vec_extension: bool = load_vec_extension
-        # no extension necessary, sqlite will load correctly for each platform
-        self.sqlite_vec_path = "/usr/local/lib/vec0"
+        if IS_WINDOWS:
+            import sqlite_vec
+
+            # the sqlite-vec wheel ships the extension for Windows
+            self.sqlite_vec_path = sqlite_vec.loadable_path()
+        else:
+            # no extension necessary, sqlite will load correctly for each platform
+            self.sqlite_vec_path = "/usr/local/lib/vec0"
         self.upsert_lock = threading.Lock()
         super().__init__(*args, **kwargs)
 

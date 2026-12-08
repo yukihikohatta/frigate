@@ -40,6 +40,7 @@ from frigate.const import (
     FACE_DIR,
     MODEL_CACHE_DIR,
     RECORD_DIR,
+    STOPPING_FLAG_PATH,
     THUMB_DIR,
     TRIGGER_DIR,
 )
@@ -226,7 +227,8 @@ class FrigateApp:
 
     def init_go2rtc(self) -> None:
         for proc in psutil.process_iter(["pid", "name"]):
-            if proc.info["name"] == "go2rtc":
+            # the executable is go2rtc.exe on Windows
+            if proc.info["name"] in ("go2rtc", "go2rtc.exe"):
                 logger.info(f"go2rtc process pid: {proc.info['pid']}")
                 self.processes["go2rtc"] = proc.info["pid"]
 
@@ -646,7 +648,7 @@ class FrigateApp:
         logger.info("Stopping...")
 
         # used by the docker healthcheck
-        Path("/dev/shm/.frigate-is-stopping").touch()
+        Path(STOPPING_FLAG_PATH).touch()
 
         # Cancel any running motion search jobs before setting stop_event
         stop_all_motion_search_jobs()

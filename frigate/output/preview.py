@@ -15,7 +15,14 @@ import numpy as np
 
 from frigate.comms.inter_process import InterProcessRequestor
 from frigate.config import CameraConfig, RecordQualityEnum
-from frigate.const import CACHE_DIR, CLIPS_DIR, INSERT_PREVIEW, PREVIEW_FRAME_TYPE
+from frigate.const import (
+    CACHE_DIR,
+    CLIPS_DIR,
+    FFMPEG_STDIN_INPUT,
+    INSERT_PREVIEW,
+    PREVIEW_FRAME_TYPE,
+    join_path,
+)
 from frigate.ffmpeg_presets import (
     FPS_VFR_PARAM,
     EncodeTypeEnum,
@@ -59,7 +66,7 @@ PREVIEW_QMAX_PARAM = {
 
 def get_cache_image_name(camera: str, frame_time: float) -> str:
     """Get the image name in cache."""
-    return os.path.join(
+    return join_path(
         CACHE_DIR,
         f"{FOLDER_PREVIEW_FRAMES}/preview_{camera}-{frame_time}.{PREVIEW_FRAME_TYPE}",
     )
@@ -125,7 +132,7 @@ class FFMpegConverter(threading.Thread):
         self.config = config
         self.frame_times = frame_times
         self.requestor = requestor
-        self.path = os.path.join(
+        self.path = join_path(
             CLIPS_DIR,
             f"previews/{self.config.name}/{self.frame_times[0]}-{self.frame_times[-1]}.mp4",
         )
@@ -134,7 +141,7 @@ class FFMpegConverter(threading.Thread):
         self.ffmpeg_cmd = parse_preset_hardware_acceleration_encode(
             config.ffmpeg.ffmpeg_path,
             "default",
-            input="-f concat -y -protocol_whitelist pipe,file -safe 0 -threads 1 -i /dev/stdin",
+            input=f"-f concat -y -protocol_whitelist pipe,file -safe 0 -threads 1 -i {FFMPEG_STDIN_INPUT}",
             output=f"-threads 1 -g {PREVIEW_KEYFRAME_INTERVAL} -bf 0 -b:v {PREVIEW_QUALITY_BIT_RATES[self.config.record.preview.quality]}{PREVIEW_QMAX_PARAM[self.config.record.preview.quality]} {FPS_VFR_PARAM} -movflags +faststart -pix_fmt yuv420p {self.path}",
             type=EncodeTypeEnum.preview,
         )

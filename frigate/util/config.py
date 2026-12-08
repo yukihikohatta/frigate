@@ -13,7 +13,9 @@ from frigate.const import (
     CONFIG_DIR,
     DEFAULT_FFMPEG_VERSION,
     EXPORT_DIR,
+    FFMPEG_DIR,
     INCLUDED_FFMPEG_VERSIONS,
+    IS_WINDOWS,
     REDACTED_CREDENTIAL_SENTINEL,
 )
 from frigate.util.builtin import deep_merge
@@ -27,11 +29,34 @@ DEFAULT_CONFIG_FILE = os.path.join(CONFIG_DIR, "config.yml")
 # ffmpeg commands are built as strings and split on whitespace, so a custom path
 # must stay a single plain token
 _CUSTOM_FFMPEG_PATH = re.compile(r"/[\w.+@/-]+")
+# a Windows install directory such as C:/ffmpeg
+_WINDOWS_DRIVE_PATH = re.compile(r"[A-Za-z]:")
+_CUSTOM_FFMPEG_PATH_WINDOWS = re.compile(r"[A-Za-z]:[\\/][\w.+@/\\-]*")
 
 
 def is_valid_ffmpeg_path(path: str) -> bool:
     """Check that a custom ffmpeg path has no whitespace, quotes or shell syntax."""
+    if IS_WINDOWS and _WINDOWS_DRIVE_PATH.match(path):
+        return _CUSTOM_FFMPEG_PATH_WINDOWS.fullmatch(path) is not None
+
     return not path.startswith("/") or _CUSTOM_FFMPEG_PATH.fullmatch(path) is not None
+
+
+def _resolve_windows_ffmpeg_path(path: str, binary: str) -> str:
+    """Resolve an ffmpeg path on Windows, where one ffmpeg build is bundled.
+
+    Every version alias, and any Linux style path from a copied config,
+    uses the bundled build. A drive path is a custom install directory.
+    """
+    from frigate.util.windows import short_path
+
+    if _WINDOWS_DRIVE_PATH.match(path) and is_valid_ffmpeg_path(path):
+        base = path.replace("\\", "/").rstrip("/")
+    else:
+        base = FFMPEG_DIR
+
+    # commands built as strings are split on whitespace
+    return short_path(f"{base}/bin/{binary}.exe")
 
 
 def resolve_ffmpeg_path(path: str, binary: str = "ffmpeg") -> str:
@@ -43,6 +68,9 @@ def resolve_ffmpeg_path(path: str, binary: str = "ffmpeg") -> str:
     revert. Custom install paths (anything absolute) are used as-is, unless
     they fail `is_valid_ffmpeg_path`, which also falls back to the default.
     """
+    if IS_WINDOWS:
+        return _resolve_windows_ffmpeg_path(path, binary)
+
     if (
         path == "default"
         or not is_valid_ffmpeg_path(path)
@@ -53,6 +81,17 @@ def resolve_ffmpeg_path(path: str, binary: str = "ffmpeg") -> str:
         version = path
     else:
         return f"{path}/bin/{binary}"
+
+    return f"/usr/lib/ffmpeg/{version}/bin/{binary}"
+
+
+def bundled_ffmpeg_path(version: str, binary: str = "ffmpeg") -> str:
+    """Path of a specific bundled ffmpeg version.
+
+    Windows bundles a single ffmpeg build, which is used for every version.
+    """
+    if IS_WINDOWS:
+        return resolve_ffmpeg_path("default", binary)
 
     return f"/usr/lib/ffmpeg/{version}/bin/{binary}"
 

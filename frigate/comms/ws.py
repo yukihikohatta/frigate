@@ -451,7 +451,11 @@ class WebSocket(WebSocket_):  # type: ignore[misc]
         Handles the unfriendly socket closures on the server side
         without showing a confusing error message
         """
-        if hasattr(error, "errno") and error.errno == errno.ECONNRESET:
+        # Windows reports a client that went away as an aborted connection
+        if hasattr(error, "errno") and error.errno in (
+            errno.ECONNRESET,
+            errno.ECONNABORTED,
+        ):
             pass
         else:
             logging.getLogger("ws4py").exception("Failed to receive data")
@@ -582,7 +586,10 @@ class WebSocketClient(Communicator):
                 continue
             try:
                 ws.send(message)
-            except (ConnectionResetError, BrokenPipeError, ValueError):
+            except (OSError, RuntimeError, ValueError):
+                # a client that went away must not end the publishing thread,
+                # Windows reports it as an aborted connection and ws4py
+                # raises RuntimeError once it terminated the socket
                 pass
 
     def stop(self) -> None:

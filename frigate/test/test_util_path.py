@@ -5,7 +5,7 @@ import shutil
 import tempfile
 import unittest
 
-from frigate.const import TRIGGER_DIR
+from frigate.const import TRIGGER_DIR, join_path
 from frigate.util.path import (
     get_trigger_thumbnail_path,
     is_contained_in,
@@ -149,7 +149,7 @@ class TestTriggerThumbnailPath(unittest.TestCase):
     def test_builds_the_expected_path(self):
         self.assertEqual(
             get_trigger_thumbnail_path("front_door", "abc"),
-            os.path.join(TRIGGER_DIR, "front_door", "abc.webp"),
+            join_path(TRIGGER_DIR, "front_door", "abc.webp"),
         )
 
 

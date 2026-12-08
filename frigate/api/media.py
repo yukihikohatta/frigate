@@ -38,6 +38,7 @@ from frigate.config import FrigateConfig
 from frigate.config.camera.snapshots import SnapshotsConfig
 from frigate.const import (
     CACHE_DIR,
+    FFMPEG_STDIN_INPUT,
     INSTALL_DIR,
     MAX_SEGMENT_DURATION,
     PREVIEW_FRAME_TYPE,
@@ -1454,7 +1455,7 @@ async def preview_gif(
             "-safe",
             "0",
             "-i",
-            "/dev/stdin",
+            FFMPEG_STDIN_INPUT,
             "-loop",
             "0",
             "-c:v",
@@ -1643,7 +1644,7 @@ async def preview_mp4(
             "-safe",
             "0",
             "-i",
-            "/dev/stdin",
+            FFMPEG_STDIN_INPUT,
             "-c:v",
             "libx264",
             "-movflags",

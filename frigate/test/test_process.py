@@ -8,6 +8,7 @@ from unittest.mock import patch
 import frigate.__main__ as frigate_main
 import frigate.log
 from frigate.config import FrigateConfig
+from frigate.const import IS_WINDOWS
 from frigate.util.process import FrigateProcess
 
 ENV_KEY = "FRIGATE_TEST_PROCESS_ENV"
@@ -27,8 +28,9 @@ def _run_main_and_report(result_queue) -> None:
     """Run frigate's main() with the config load and app faked out.
 
     Runs in a fresh interpreter so no earlier test has started the forkserver.
+    Windows has no forkserver, each spawned child copies the environment.
     """
-    mp.set_start_method("forkserver", force=True)
+    mp.set_start_method("spawn" if IS_WINDOWS else "forkserver", force=True)
 
     def load(**kwargs):
         os.environ[ENV_KEY] = "applied"

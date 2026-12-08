@@ -26,7 +26,7 @@ logger = logging.getLogger(__name__)
 # (drm_prime from rkmpp, vulkan, amf) need a different download step, so motion
 # search decodes them in software to keep results byte-identical rather than risk
 # a wrong-but-valid-sized frame the zero-frame fallback gate would not catch.
-_NV12_OUTPUT_FORMATS = frozenset({"vaapi", "cuda", "qsv"})
+_NV12_OUTPUT_FORMATS = frozenset({"vaapi", "cuda", "qsv", "d3d11"})
 
 
 def _hwaccel_output_format(decode_args: list[str]) -> str | None:

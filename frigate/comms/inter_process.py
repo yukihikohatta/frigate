@@ -10,10 +10,11 @@ from typing import Any
 import zmq
 
 from frigate.comms.base_communicator import Communicator
+from frigate.const import zmq_endpoint
 
 logger = logging.getLogger(__name__)
 
-SOCKET_REP_REQ = "ipc:///tmp/cache/comms"
+SOCKET_REP_REQ = zmq_endpoint("comms")
 
 
 class InterProcessCommunicator(Communicator):
@@ -45,7 +46,14 @@ class InterProcessCommunicator(Communicator):
 
                     if isinstance(raw, list):
                         (topic, value) = raw
-                        response = self._dispatcher(topic, value)
+
+                        try:
+                            response = self._dispatcher(topic, value)
+                        except Exception:
+                            # the requestor blocks until it gets a reply, so
+                            # an error must not end this thread
+                            logger.exception("Unable to handle %s", topic)
+                            response = None
                     else:
                         logging.warning(
                             f"Received unexpected data type in ZMQ recv_json: {type(raw)}"

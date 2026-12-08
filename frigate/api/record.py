@@ -27,6 +27,7 @@ from frigate.api.defs.response.generic_response import GenericResponse
 from frigate.api.defs.tags import Tags
 from frigate.const import RECORD_DIR
 from frigate.models import Event, Recordings
+from frigate.stats.util import storage_stats_key
 from frigate.util.time import get_dst_transitions
 
 logger = logging.getLogger(__name__)
@@ -38,7 +39,7 @@ router = APIRouter(tags=[Tags.recordings])
 def get_recordings_storage_usage(request: Request):
     recording_stats = request.app.stats_emitter.get_latest_stats()["service"][
         "storage"
-    ][RECORD_DIR]
+    ][storage_stats_key(RECORD_DIR)]
 
     if not recording_stats:
         return JSONResponse({})

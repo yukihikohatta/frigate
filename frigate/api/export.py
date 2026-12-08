@@ -58,7 +58,7 @@ from frigate.api.defs.response.export_response import (
 from frigate.api.defs.response.generic_response import GenericResponse
 from frigate.api.defs.tags import Tags
 from frigate.api.media_auth import deny_response_for_media_uri
-from frigate.const import CLIPS_DIR, EXPORT_DIR
+from frigate.const import CLIPS_DIR, EXPORT_DIR, IS_WINDOWS
 from frigate.jobs.export import (
     ExportJob,
     ExportQueueFullError,
@@ -141,9 +141,9 @@ def _sanitize_existing_image(
     existing_image = sanitize_contained_path(image_path, CLIPS_DIR)
 
     # CLIPS_DIR is shared by every camera, so the caller must also be allowed
-    # to read the image.
+    # to read the image. Media URIs use "/" even where relpath does not.
     if existing_image is not None and deny_response_for_media_uri(
-        f"/clips/{quote(os.path.relpath(existing_image, CLIPS_DIR))}",
+        f"/clips/{quote(os.path.relpath(existing_image, CLIPS_DIR).replace(os.sep, '/'))}",
         request.headers.get("remote-role"),
         request.app.frigate_config,
     ):
@@ -1094,6 +1094,18 @@ async def get_export(export_id: str, request: Request):
 def _get_files_in_use() -> set[str]:
     """Get set of export filenames currently in use by ffmpeg."""
     files_in_use: set[str] = set()
+
+    if IS_WINDOWS:
+        from frigate.util.windows import is_file_in_use
+
+        # psutil cannot reliably list open files on Windows
+        if os.path.isdir(EXPORT_DIR):
+            for file in os.listdir(EXPORT_DIR):
+                if is_file_in_use(os.path.join(EXPORT_DIR, file)):
+                    files_in_use.add(file)
+
+        return files_in_use
+
     for process in psutil.process_iter():
         try:
             if process.name() != "ffmpeg":

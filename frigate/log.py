@@ -109,7 +109,9 @@ def reopen_std_streams() -> None:
     sys.stderr = os.fdopen(2, "w")
 
 
-os.register_at_fork(after_in_child=reopen_std_streams)
+# Windows only spawns processes, so there is no fork to work around
+if hasattr(os, "register_at_fork"):
+    os.register_at_fork(after_in_child=reopen_std_streams)
 
 
 # based on https://codereview.stackexchange.com/a/17959

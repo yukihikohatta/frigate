@@ -13,7 +13,7 @@ from playhouse.sqliteq import SqliteQueueDatabase
 from frigate.config import FrigateConfig
 from frigate.models import Event, Recordings
 from frigate.storage import StorageMaintainer
-from frigate.test.const import TEST_DB, TEST_DB_CLEANUPS
+from frigate.test.const import TEST_DB, remove_test_db
 
 
 class TestHttp(unittest.TestCase):
@@ -77,14 +77,7 @@ class TestHttp(unittest.TestCase):
         }
 
     def tearDown(self):
-        if not self.db.is_closed():
-            self.db.close()
-
-        try:
-            for file in TEST_DB_CLEANUPS:
-                os.remove(file)
-        except OSError:
-            pass
+        remove_test_db(self.db)
 
     def test_segment_calculations(self):
         """Test that the segment calculations are correct."""

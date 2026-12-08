@@ -5,7 +5,6 @@ import json
 import logging
 import os
 import re
-import resource
 import shutil
 import signal
 import subprocess as sp
@@ -13,6 +12,7 @@ import time
 import traceback
 from datetime import datetime
 from enum import Enum
+from functools import cache
 from typing import Any
 
 import cv2
@@ -23,16 +23,28 @@ import requests
 from frigate.const import (
     DRIVER_AMD,
     DRIVER_ENV_VAR,
+    FFMPEG_DIR,
+    FFMPEG_HWACCEL_D3D11VA,
     FFMPEG_HWACCEL_NVIDIA,
     FFMPEG_HWACCEL_VAAPI,
+    IS_WINDOWS,
     SHM_FRAMES_VAR,
 )
 from frigate.util.builtin import clean_camera_user_pass, escape_special_characters
+
+if not IS_WINDOWS:
+    import resource
 
 logger = logging.getLogger(__name__)
 
 
 def restart_frigate():
+    if IS_WINDOWS:
+        # the Windows launcher restarts Frigate whenever it exits, and
+        # os.kill would terminate the process without a clean shutdown
+        signal.raise_signal(signal.SIGINT)
+        return
+
     proc = psutil.Process(1)
     # if this is running via s6, sigterm pid 1
     if proc.name() == "s6-svscan":
@@ -47,7 +59,8 @@ def print_stack(sig, frame):
 
 
 def listen():
-    signal.signal(signal.SIGUSR1, print_stack)
+    if hasattr(signal, "SIGUSR1"):
+        signal.signal(signal.SIGUSR1, print_stack)
 
 
 def get_cgroups_version() -> str:
@@ -103,11 +116,45 @@ def get_docker_memlimit_bytes() -> int:
     return -1
 
 
+# executable names of the processes reported in the stats on Windows,
+# where the process titles set by setproctitle are not visible
+_WINDOWS_STATS_PROCESS_NAMES = ("ffmpeg", "go2rtc", "python")
+
+
+def _get_windows_process_stats(usages: dict[str, dict]) -> dict[str, dict]:
+    """Get cpu and memory usage of Frigate related processes on Windows."""
+    total_mem = psutil.virtual_memory().total
+    now = time.time()
+
+    for process in psutil.process_iter(["pid", "name", "cpu_percent"]):
+        name = (process.info["name"] or "").lower()
+
+        if not name.startswith(_WINDOWS_STATS_PROCESS_NAMES):
+            continue
+
+        try:
+            with process.oneshot():
+                cmdline = " ".join(process.cmdline()).rstrip()
+                cpu_times = process.cpu_times()
+                elapsed = max(now - process.create_time(), 1.0)
+                mem_res = process.memory_info().rss
+        except (psutil.Error, OSError):
+            continue
+
+        cpu_average_usage = (cpu_times.user + cpu_times.system) * 100 / elapsed
+        usages[str(process.info["pid"])] = {
+            "cpu": str(process.info["cpu_percent"]),
+            "cpu_average": str(round(cpu_average_usage, 2)),
+            "mem": f"{round((mem_res / total_mem) * 100, 1)}",
+            "cmdline": clean_camera_user_pass(cmdline),
+        }
+
+    return usages
+
+
 def get_cpu_stats() -> dict[str, dict]:
     """Get cpu usages for each process id"""
     usages = {}
-    docker_memlimit = get_docker_memlimit_bytes() / 1024
-    total_mem = os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES") / 1024
 
     system_cpu = psutil.cpu_percent(
         interval=None
@@ -117,6 +164,12 @@ def get_cpu_stats() -> dict[str, dict]:
         "cpu": str(system_cpu),
         "mem": str(system_mem.percent),
     }
+
+    if IS_WINDOWS:
+        return _get_windows_process_stats(usages)
+
+    docker_memlimit = get_docker_memlimit_bytes() / 1024
+    total_mem = os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES") / 1024
 
     keywords = ["ffmpeg", "go2rtc", "frigate.", "python3"]
     for process in psutil.process_iter(["pid", "name", "cpu_percent", "cmdline"]):
@@ -169,7 +222,7 @@ def get_cpu_stats() -> dict[str, dict]:
 
 
 def get_physical_interfaces(interfaces) -> list:
-    if not interfaces:
+    if not interfaces or IS_WINDOWS:
         return []
 
     with open("/proc/net/dev") as file:
@@ -189,6 +242,11 @@ def get_physical_interfaces(interfaces) -> list:
 def get_bandwidth_stats(config) -> dict[str, dict]:
     """Get bandwidth usages for each ffmpeg process id"""
     usages = {}
+
+    if IS_WINDOWS:
+        # nethogs is not available on Windows
+        return usages
+
     top_command = ["nethogs", "-t", "-v0", "-c5", "-d1"] + get_physical_interfaces(
         config.telemetry.network_interfaces
     )
@@ -1358,6 +1416,14 @@ async def analyze_record_keyframes(
 
 def vainfo_hwaccel(device_name: str | None = None) -> sp.CompletedProcess:
     """Run vainfo."""
+    if IS_WINDOWS:
+        return sp.CompletedProcess(
+            args=["vainfo"],
+            returncode=1,
+            stdout=b"",
+            stderr=b"vainfo is not available on Windows",
+        )
+
     if not device_name:
         cmd = ["vainfo"]
     else:
@@ -1396,12 +1462,87 @@ def get_nvidia_driver_info() -> dict[str, Any]:
         return results
 
 
+@cache
+def windows_d3d11va_decode_works() -> bool:
+    """Check that the bundled ffmpeg can decode H.264 with D3D11VA."""
+    ffmpeg_path = os.path.join(FFMPEG_DIR, "bin", "ffmpeg.exe")
+
+    if not os.path.isfile(ffmpeg_path):
+        return False
+
+    try:
+        sample = sp.run(
+            [
+                ffmpeg_path,
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                "testsrc2=size=320x240:rate=10:duration=1",
+                "-c:v",
+                "libx264",
+                "-pix_fmt",
+                "yuv420p",
+                "-f",
+                "h264",
+                "pipe:1",
+            ],
+            capture_output=True,
+            timeout=15,
+        )
+
+        if sample.returncode != 0 or not sample.stdout:
+            return False
+
+        # forcing the d3d11 output format makes a failed hardware
+        # decoder fatal instead of silently falling back to software
+        decode = sp.run(
+            [
+                ffmpeg_path,
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-hwaccel",
+                "d3d11va",
+                "-hwaccel_output_format",
+                "d3d11",
+                "-f",
+                "h264",
+                "-i",
+                "pipe:0",
+                "-f",
+                "null",
+                "-",
+            ],
+            input=sample.stdout,
+            capture_output=True,
+            timeout=15,
+        )
+    except (OSError, sp.SubprocessError) as e:
+        logger.debug("Unable to probe d3d11va decoding: %s", e)
+        return False
+
+    if decode.returncode != 0:
+        logger.debug(
+            "d3d11va decoding is not available: %s",
+            decode.stderr.decode(errors="replace").strip(),
+        )
+
+    return decode.returncode == 0
+
+
 def auto_detect_hwaccel() -> str:
     """Detect hwaccel args by default."""
     try:
         cuda = False
         vaapi = False
-        resp = requests.get("http://127.0.0.1:1984/api/ffmpeg/hardware", timeout=3)
+        # Windows keeps retrying a refused connection for about two seconds
+        resp = requests.get(
+            "http://127.0.0.1:1984/api/ffmpeg/hardware",
+            timeout=(0.5, 3) if IS_WINDOWS else 3,
+        )
 
         if resp.status_code == 200:
             data: dict[str, list[dict[str, str]]] = resp.json()
@@ -1421,6 +1562,10 @@ def auto_detect_hwaccel() -> str:
     if vaapi:
         logger.info("Automatically detected vaapi hwaccel for video decoding")
         return FFMPEG_HWACCEL_VAAPI
+
+    if IS_WINDOWS and windows_d3d11va_decode_works():
+        logger.info("Automatically detected d3d11va hwaccel for video decoding")
+        return FFMPEG_HWACCEL_D3D11VA
 
     logger.warning(
         "Did not detect hwaccel, using a GPU for accelerated video decoding is highly recommended"
@@ -1619,6 +1764,10 @@ def set_file_limit() -> None:
     # Newer versions of containerd 2.X+ impose a very low soft file limit of 1024
     # This applies to OSs like HA OS (see https://github.com/home-assistant/operating-system/issues/4110)
     # Attempt to increase this limit
+    if IS_WINDOWS:
+        # Windows has no per process soft limit on open handles
+        return
+
     soft_limit = int(os.getenv("SOFT_FILE_LIMIT", "65536") or "65536")
 
     current_soft, current_hard = resource.getrlimit(resource.RLIMIT_NOFILE)
@@ -1634,22 +1783,60 @@ def set_file_limit() -> None:
 def get_fs_type(path: str) -> str:
     bestMatch = ""
     fsType = ""
+
+    if IS_WINDOWS:
+        # mount points are reported as C:\ while Frigate uses C:/ paths
+        path = os.path.normcase(os.path.abspath(path))
+
     for part in psutil.disk_partitions(all=True):
-        if path.startswith(part.mountpoint) and len(bestMatch) < len(part.mountpoint):
+        mountpoint = (
+            os.path.normcase(part.mountpoint) if IS_WINDOWS else part.mountpoint
+        )
+        if path.startswith(mountpoint) and len(bestMatch) < len(mountpoint):
             fsType = part.fstype
-            bestMatch = part.mountpoint
+            bestMatch = mountpoint
     return fsType
 
 
-def calculate_shm_requirements(config) -> dict:
-    try:
-        storage_stats = shutil.disk_usage("/dev/shm")
-    except (FileNotFoundError, OSError):
-        return {}
+def get_windows_shm_budget_mb() -> float:
+    """Get the memory budget for shared frame buffers on Windows.
 
-    total_mb = round(storage_stats.total / pow(2, 20), 1)
-    used_mb = round(storage_stats.used / pow(2, 20), 1)
-    free_mb = round(storage_stats.free / pow(2, 20), 1)
+    Windows shared memory is backed by the page file instead of a size
+    limited tmpfs, so the budget defaults to an eighth of the physical
+    memory (between 512MB and 4GB) and can be set with FRIGATE_SHM_SIZE_MB.
+    """
+    configured = os.environ.get("FRIGATE_SHM_SIZE_MB")
+
+    if configured:
+        try:
+            return float(configured)
+        except ValueError:
+            logger.warning(
+                "Invalid FRIGATE_SHM_SIZE_MB value %s, using the default",
+                configured,
+            )
+
+    total_ram_mb = psutil.virtual_memory().total / pow(2, 20)
+    return round(min(max(total_ram_mb / 8, 512), 4096), 1)
+
+
+def calculate_shm_requirements(config) -> dict:
+    if IS_WINDOWS:
+        total_mb = get_windows_shm_budget_mb()
+        # updated below once the frame buffers are known
+        used_mb = 0.0
+        free_mb = total_mb
+        mount_type = "pagefile"
+    else:
+        try:
+            storage_stats = shutil.disk_usage("/dev/shm")
+        except (FileNotFoundError, OSError):
+            return {}
+
+        total_mb = round(storage_stats.total / pow(2, 20), 1)
+        used_mb = round(storage_stats.used / pow(2, 20), 1)
+        free_mb = round(storage_stats.free / pow(2, 20), 1)
+        mount_type = get_fs_type("/dev/shm")
 
     # required for log files + nginx cache
     min_req_shm = 40 + 10
@@ -1667,6 +1854,8 @@ def calculate_shm_requirements(config) -> dict:
                 1,
             )
 
+    configured_frame_size = cam_total_frame_size
+
     # leave room for 2 cameras that are added dynamically, if a user wants to add more cameras they may need to increase the SHM size and restart after adding them.
     cam_total_frame_size += 2 * round(
         (1280 * 720 * 1.5 + 270480) / 1048576,
@@ -1681,11 +1870,16 @@ def calculate_shm_requirements(config) -> dict:
     # minimum required shm recommendation
     min_shm = round(min_req_shm + cam_total_frame_size * 20)
 
+    if IS_WINDOWS:
+        # estimate of the frame buffers allocated for the configured cameras
+        used_mb = round(min_req_shm + configured_frame_size * shm_frame_count, 1)
+        free_mb = round(total_mb - used_mb, 1)
+
     return {
         "total": total_mb,
         "used": used_mb,
         "free": free_mb,
-        "mount_type": get_fs_type("/dev/shm"),
+        "mount_type": mount_type,
         "available": round(available_shm, 1),
         "camera_frame_size": cam_total_frame_size,
         "shm_frame_count": shm_frame_count,

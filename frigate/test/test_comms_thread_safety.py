@@ -2,6 +2,7 @@
 
 import os
 import random
+import socket
 import tempfile
 import threading
 import time
@@ -15,6 +16,7 @@ from frigate.comms.config_updater import ConfigPublisher, ConfigSubscriber
 from frigate.comms.embeddings_updater import EmbeddingsRequestor
 from frigate.comms.inter_process import InterProcessRequestor
 from frigate.comms.webpush import WebPushClient
+from frigate.const import IS_WINDOWS
 
 THREADS = 8
 CALLS = 100
@@ -23,10 +25,21 @@ CALLS = 100
 PUBLISH_CALLS = 100
 
 
+def _endpoint(directory: str, name: str) -> str:
+    """Return a free endpoint for one test socket"""
+    # the libzmq bundled with pyzmq for Windows has no ipc:// transport
+    if IS_WINDOWS:
+        with socket.socket() as probe:
+            probe.bind(("127.0.0.1", 0))
+            return f"tcp://127.0.0.1:{probe.getsockname()[1]}"
+
+    return f"ipc://{os.path.join(directory, name)}"
+
+
 class TestSharedRequestor(unittest.TestCase):
     def setUp(self) -> None:
         self.tmp = tempfile.TemporaryDirectory()
-        self.address = f"ipc://{os.path.join(self.tmp.name, 'comms')}"
+        self.address = _endpoint(self.tmp.name, "comms")
         self.stop = threading.Event()
         self.context = zmq.Context()
         self.responder = self.context.socket(zmq.REP)
@@ -92,7 +105,7 @@ class TestSharedRequestor(unittest.TestCase):
 class TestSharedConfigPublisher(unittest.TestCase):
     def test_frames_stay_paired_across_threads(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
-            address = f"ipc://{os.path.join(tmp, 'config')}"
+            address = _endpoint(tmp, "config")
 
             with patch.object(config_updater, "SOCKET_PUB_SUB", address):
                 publisher = ConfigPublisher()

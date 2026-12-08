@@ -1,21 +1,123 @@
 import os
 import re
+import sys
 
-INSTALL_DIR = "/opt/frigate"
-CONFIG_DIR = "/config"
+IS_WINDOWS = sys.platform == "win32"
+
+
+def _windows_dir(env_var: str, default: str) -> str:
+    """Resolve a Windows directory from an env var as an absolute path.
+
+    Forward slashes are used so that paths built with f-strings, which is how
+    most of Frigate joins paths, match paths built with os.path.join after
+    normalize_path().
+    """
+    return os.path.abspath(os.environ.get(env_var) or default).replace("\\", "/")
+
+
+if IS_WINDOWS:
+    # There is no container filesystem on Windows, so the directories that are
+    # volume mounts in Docker are configured with environment variables. The
+    # Windows launcher (windows/frigate_win) sets these for every service.
+    INSTALL_DIR = _windows_dir(
+        "FRIGATE_INSTALL_DIR", os.path.dirname(os.path.dirname(__file__))
+    )
+    DATA_DIR = _windows_dir(
+        "FRIGATE_DATA_DIR",
+        os.path.join(os.environ.get("PROGRAMDATA", "C:/ProgramData"), "Frigate"),
+    )
+    CONFIG_DIR = _windows_dir("FRIGATE_CONFIG_DIR", f"{DATA_DIR}/config")
+    BASE_DIR = _windows_dir("FRIGATE_MEDIA_DIR", f"{DATA_DIR}/media")
+    CACHE_DIR = _windows_dir("FRIGATE_CACHE_DIR", f"{DATA_DIR}/cache")
+    # stands in for /dev/shm: logs, the generated go2rtc config and state files
+    SHM_DIR = _windows_dir("FRIGATE_SHM_DIR", f"{DATA_DIR}/shm")
+    # the container image ships its models and labelmaps at the filesystem root
+    BUNDLED_MODEL_DIR = _windows_dir(
+        "FRIGATE_MODEL_DIR", f"{INSTALL_DIR}/windows/models"
+    )
+    FFMPEG_DIR = _windows_dir("FRIGATE_FFMPEG_DIR", f"{INSTALL_DIR}/windows/bin/ffmpeg")
+    # birdseye restream frames are passed to go2rtc's ffmpeg through a named pipe
+    BIRDSEYE_PIPE = r"\\.\pipe\frigate-birdseye"
+else:
+    INSTALL_DIR = "/opt/frigate"
+    CONFIG_DIR = "/config"
+    BASE_DIR = "/media/frigate"
+    CACHE_DIR = "/tmp/cache"
+    SHM_DIR = "/dev/shm"
+    BUNDLED_MODEL_DIR = ""
+    FFMPEG_DIR = ""
+    BIRDSEYE_PIPE = "/tmp/cache/birdseye"
+
 DEFAULT_DB_PATH = f"{CONFIG_DIR}/frigate.db"
 MODEL_CACHE_DIR = f"{CONFIG_DIR}/model_cache"
-BASE_DIR = "/media/frigate"
 CLIPS_DIR = f"{BASE_DIR}/clips"
 EXPORT_DIR = f"{BASE_DIR}/exports"
 FACE_DIR = f"{CLIPS_DIR}/faces"
 THUMB_DIR = f"{CLIPS_DIR}/thumbs"
 RECORD_DIR = f"{BASE_DIR}/recordings"
 TRIGGER_DIR = f"{CLIPS_DIR}/triggers"
-BIRDSEYE_PIPE = "/tmp/cache/birdseye"
-CACHE_DIR = "/tmp/cache"
+LOG_DIR = f"{SHM_DIR}/logs"
+GO2RTC_CONFIG_PATH = f"{SHM_DIR}/go2rtc.yaml"
+STOPPING_FLAG_PATH = f"{SHM_DIR}/.frigate-is-stopping"
 REPLAY_CAMERA_PREFIX = "_replay_"
-REPLAY_DIR = os.path.join(CLIPS_DIR, "replay")
+
+
+def normalize_path(path: str) -> str:
+    """Return a path in the canonical form used for stored and compared paths.
+
+    On Windows os.path.join and os.walk produce backslashes while Frigate's
+    constants and f-string joins use forward slashes, so paths are converted to
+    forward slashes before they are saved or compared. A no-op elsewhere.
+    """
+    return path.replace("\\", "/") if IS_WINDOWS else path
+
+
+def join_path(*parts: str) -> str:
+    """os.path.join that returns the canonical form of normalize_path."""
+    return normalize_path(os.path.join(*parts))
+
+
+# ffmpeg input for a playlist written to its stdin; /dev/stdin is Linux only
+FFMPEG_STDIN_INPUT = "pipe:0" if IS_WINDOWS else "/dev/stdin"
+
+
+def bundled_model_path(path: str) -> str:
+    """Map a bundled model path from the container image to this install.
+
+    Configs and docs refer to bundled files at the container root, such as
+    /cpu_model.tflite or /openvino-model/ssdlite_mobilenet_v2.xml. On Windows
+    those files live in BUNDLED_MODEL_DIR instead.
+    """
+    if IS_WINDOWS and path.startswith("/") and not os.path.exists(path):
+        candidate = f"{BUNDLED_MODEL_DIR}{path}"
+        if os.path.exists(candidate):
+            return candidate
+    return path
+
+
+# Internal ZMQ endpoints. The libzmq builds bundled with pyzmq for Windows do
+# not support the ipc:// transport, so loopback TCP ports are used there.
+ZMQ_TCP_BASE_PORT = int(os.environ.get("FRIGATE_ZMQ_BASE_PORT", "5550"))
+ZMQ_ENDPOINT_NAMES = (
+    "comms",
+    "config",
+    "embeddings",
+    "detector_pub",
+    "detector_sub",
+    "proxy_pub",
+    "proxy_sub",
+    "zmq_detector",
+)
+
+
+def zmq_endpoint(name: str) -> str:
+    """Return the address of an internal ZMQ endpoint."""
+    if IS_WINDOWS:
+        return f"tcp://127.0.0.1:{ZMQ_TCP_BASE_PORT + ZMQ_ENDPOINT_NAMES.index(name)}"
+    return f"ipc://{CACHE_DIR}/{name}"
+
+
+REPLAY_DIR = f"{CLIPS_DIR}/replay"
 PLUS_ENV_VAR = "PLUS_API_KEY"
 PLUS_API_HOST = "https://api.frigate.video"
 
@@ -98,6 +200,7 @@ FFMPEG_HWACCEL_VAAPI = "preset-vaapi"
 FFMPEG_HWACCEL_VULKAN = "preset-vulkan"
 FFMPEG_HWACCEL_RKMPP = "preset-rkmpp"
 FFMPEG_HWACCEL_AMF = "preset-amd-amf"
+FFMPEG_HWACCEL_D3D11VA = "preset-d3d11va"
 FFMPEG_HVC1_ARGS = ["-tag:v", "hvc1"]
 
 # RKNN constants

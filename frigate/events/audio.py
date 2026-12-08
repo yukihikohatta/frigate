@@ -28,6 +28,7 @@ from frigate.const import (
     EXPIRE_AUDIO_ACTIVITY,
     PROCESS_PRIORITY_HIGH,
     UPDATE_AUDIO_ACTIVITY,
+    bundled_model_path,
 )
 from frigate.data_processing.common.audio_transcription.model import (
     AudioTranscriptionModelRunner,
@@ -458,7 +459,7 @@ class AudioTfl:
         # Suppress TFLite delegate creation messages that bypass Python logging
         with suppress_stderr_during("tflite_interpreter_init"):
             self.interpreter = Interpreter(
-                model_path="/cpu_audio_model.tflite",
+                model_path=bundled_model_path("/cpu_audio_model.tflite"),
                 num_threads=self.num_threads,
             )
             self.interpreter.allocate_tensors()

@@ -801,6 +801,31 @@ class TestPublishEndToEnd(unittest.TestCase):
         self.assertEqual(len(self.admin.sent), 1)
         self.assertEqual(len(self.restricted.sent), 0)
 
+    def test_client_that_went_away_does_not_stop_publish(self):
+        # Windows reports a dropped client as an aborted connection, and ws4py
+        # raises RuntimeError for a socket it terminated after the check
+        errors = (ConnectionAbortedError(10053, "aborted"), RuntimeError("closed"))
+
+        for error in errors:
+            with self.subTest(error=error):
+                self.client.websocket_server = _FakeServer(
+                    _FakeManager([_BrokenWs(error), self.admin])
+                )
+                self.client.publish("model_state", "{}")
+
+        self.assertEqual(len(self.admin.sent), len(errors))
+
+
+class _BrokenWs(_CapturingWs):
+    """Fake ws4py client whose connection is gone."""
+
+    def __init__(self, error: Exception) -> None:
+        super().__init__("admin")
+        self.error = error
+
+    def send(self, message: str) -> None:
+        raise self.error
+
 
 if __name__ == "__main__":
     unittest.main()

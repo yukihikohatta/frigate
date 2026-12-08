@@ -32,9 +32,11 @@ from frigate.const import (
     CACHE_SEGMENT_FORMAT,
     FAST_QUEUE_TIMEOUT,
     INSERT_MANY_RECORDINGS,
+    IS_WINDOWS,
     MAX_SEGMENT_DURATION,
     MAX_SEGMENTS_IN_CACHE,
     RECORD_DIR,
+    join_path,
 )
 from frigate.models import Recordings, ReviewSegment
 from frigate.review.types import SeverityEnum
@@ -115,7 +117,7 @@ class RecordingMaintainer(threading.Thread):
         # publish newest cached segment per camera (including in use files)
         newest_cache_segments: dict[str, dict[str, Any]] = {}
         for cache in cache_files:
-            cache_path = os.path.join(CACHE_DIR, cache)
+            cache_path = join_path(CACHE_DIR, cache)
             basename = os.path.splitext(cache)[0]
             try:
                 camera, date = basename.rsplit("@", maxsplit=1)
@@ -155,17 +157,28 @@ class RecordingMaintainer(threading.Thread):
                 )
 
         files_in_use = []
-        for process in psutil.process_iter():
-            try:
-                if process.name() != "ffmpeg":
+        if IS_WINDOWS:
+            from frigate.util.windows import is_file_in_use
+
+            # psutil cannot reliably list open files on Windows, but a file
+            # that ffmpeg is still writing cannot be opened exclusively
+            files_in_use = [
+                cache
+                for cache in cache_files
+                if is_file_in_use(os.path.join(CACHE_DIR, cache))
+            ]
+        else:
+            for process in psutil.process_iter():
+                try:
+                    if process.name() != "ffmpeg":
+                        continue
+                    file_list = process.open_files()
+                    if file_list:
+                        for nt in file_list:
+                            if nt.path.startswith(CACHE_DIR):
+                                files_in_use.append(nt.path.split("/")[-1])
+                except psutil.Error:
                     continue
-                file_list = process.open_files()
-                if file_list:
-                    for nt in file_list:
-                        if nt.path.startswith(CACHE_DIR):
-                            files_in_use.append(nt.path.split("/")[-1])
-            except psutil.Error:
-                continue
 
         # group recordings by camera (skip in-use for validation/moving)
         grouped_recordings: defaultdict[str, list[dict[str, Any]]] = defaultdict(list)
@@ -174,7 +187,7 @@ class RecordingMaintainer(threading.Thread):
             if cache in files_in_use:
                 continue
 
-            cache_path = os.path.join(CACHE_DIR, cache)
+            cache_path = join_path(CACHE_DIR, cache)
             basename = os.path.splitext(cache)[0]
             try:
                 camera, date = basename.rsplit("@", maxsplit=1)
@@ -395,11 +408,13 @@ class RecordingMaintainer(threading.Thread):
         )
 
         # ensure delayed segment info does not lead to lost segments, every
-        # retention decision below depends on complete stats for the segment
+        # retention decision below depends on complete stats for the segment.
+        # The conversion is aware: Windows cannot convert the 0 used before any
+        # frame was processed to local time in time zones west of UTC.
         if (
             datetime.datetime.fromtimestamp(
-                most_recently_processed_frame_time
-            ).astimezone(datetime.UTC)
+                most_recently_processed_frame_time, datetime.UTC
+            )
             < end_time
         ):
             return None
@@ -489,8 +504,9 @@ class RecordingMaintainer(threading.Thread):
         # discard), so waiting longer just fills the cache.
         else:
             retain_cutoff = datetime.datetime.fromtimestamp(
-                most_recently_processed_frame_time - record_config.event_pre_capture
-            ).astimezone(datetime.UTC)
+                most_recently_processed_frame_time - record_config.event_pre_capture,
+                datetime.UTC,
+            )
 
             if end_time < retain_cutoff:
                 self.drop_segment(cache_path)
@@ -618,7 +634,7 @@ class RecordingMaintainer(threading.Thread):
         segment_info: SegmentInfo,
     ) -> dict[str, Any] | None:
         # directory will be in utc due to start_time being in utc
-        directory = os.path.join(
+        directory = join_path(
             RECORD_DIR,
             start_time.strftime("%Y-%m-%d/%H"),
             camera,
@@ -628,7 +644,7 @@ class RecordingMaintainer(threading.Thread):
 
         # file will be in utc due to start_time being in utc
         file_name = f"{start_time.strftime('%M.%S.mp4')}"
-        file_path = os.path.join(directory, file_name)
+        file_path = join_path(directory, file_name)
 
         try:
             if not os.path.exists(file_path):

@@ -5,16 +5,44 @@ import subprocess as sp
 from collections.abc import Callable
 from typing import Any
 
-from frigate.const import PROCESS_PRIORITY_LOW
+from frigate.const import IS_WINDOWS, PROCESS_PRIORITY_LOW
 from frigate.log import LogPipe
+
+if IS_WINDOWS:
+    # keep console Ctrl+C away from ffmpeg, like start_new_session does on Linux
+    POPEN_NEW_SESSION_ARGS: dict[str, Any] = {
+        "creationflags": sp.CREATE_NEW_PROCESS_GROUP
+    }
+    # Windows has no SIGTERM, so ffmpeg gets a stdin pipe to receive the "q"
+    # command, which lets it finish the recording segment it is writing
+    _FFMPEG_STDIN = sp.PIPE
+    # ffmpeg only reads "q" between packets, unlike SIGTERM which also breaks
+    # out of a stalled read, so a stuck process is killed sooner
+    _FFMPEG_EXIT_TIMEOUT = 10
+else:
+    POPEN_NEW_SESSION_ARGS = {"start_new_session": True}
+    _FFMPEG_STDIN = sp.DEVNULL
+    _FFMPEG_EXIT_TIMEOUT = 30
+
+
+def _request_ffmpeg_exit(ffmpeg_process: sp.Popen[Any]) -> None:
+    if IS_WINDOWS and ffmpeg_process.stdin is not None:
+        try:
+            ffmpeg_process.stdin.write(b"q")
+            ffmpeg_process.stdin.flush()
+            return
+        except OSError:
+            pass
+
+    ffmpeg_process.terminate()
 
 
 def stop_ffmpeg(ffmpeg_process: sp.Popen[Any], logger: logging.Logger):
     logger.info("Terminating the existing ffmpeg process...")
-    ffmpeg_process.terminate()
+    _request_ffmpeg_exit(ffmpeg_process)
     try:
         logger.info("Waiting for ffmpeg to exit gracefully...")
-        ffmpeg_process.communicate(timeout=30)
+        ffmpeg_process.communicate(timeout=_FFMPEG_EXIT_TIMEOUT)
         logger.info("FFmpeg has exited")
     except sp.TimeoutExpired:
         logger.info("FFmpeg didn't exit. Force killing...")
@@ -35,17 +63,17 @@ def start_or_restart_ffmpeg(
             ffmpeg_cmd,
             stdout=sp.DEVNULL,
             stderr=logpipe,
-            stdin=sp.DEVNULL,
-            start_new_session=True,
+            stdin=_FFMPEG_STDIN,
+            **POPEN_NEW_SESSION_ARGS,
         )
     else:
         process = sp.Popen(
             ffmpeg_cmd,
             stdout=sp.PIPE,
             stderr=logpipe,
-            stdin=sp.DEVNULL,
+            stdin=_FFMPEG_STDIN,
             bufsize=frame_size * 10,
-            start_new_session=True,
+            **POPEN_NEW_SESSION_ARGS,
         )
     return process
 
@@ -95,8 +123,14 @@ def run_ffmpeg_with_progress(
         to the parent process to avoid buffer-full deadlocks.
     """
     full_cmd = inject_progress_flags(cmd)
+    creationflags = 0
     if use_low_priority:
-        full_cmd = ["nice", "-n", str(PROCESS_PRIORITY_LOW)] + full_cmd
+        if IS_WINDOWS:
+            from frigate.util.windows import priority_class_for_nice
+
+            creationflags = priority_class_for_nice(PROCESS_PRIORITY_LOW)
+        else:
+            full_cmd = ["nice", "-n", str(PROCESS_PRIORITY_LOW)] + full_cmd
 
     def emit(percent: float) -> None:
         if on_progress is None:
@@ -115,6 +149,7 @@ def run_ffmpeg_with_progress(
         text=True,
         encoding="ascii",
         errors="replace",
+        creationflags=creationflags,
     )
     if process_started is not None:
         try:

@@ -59,6 +59,9 @@ class CameraMaintainer(threading.Thread):
         self.capture_processes: dict[str, mp.Process] = {}
         self.camera_stop_events: dict[str, MpEvent] = {}
         self.metrics_manager = metrics_manager
+        # detector segments of cameras added at runtime; Windows frees a
+        # segment as soon as no process has it open
+        self.runtime_detection_shms: dict[str, list[UntrackedSharedMemory]] = {}
 
     def __ensure_camera_stop_event(self, camera: str) -> MpEvent:
         camera_stop_event = self.camera_stop_events.get(camera)
@@ -135,12 +138,16 @@ class CameraMaintainer(threading.Thread):
                         for det in self.config.detectors.values()
                     ]
                 )
-                UntrackedSharedMemory(name=f"out-{name}", create=True, size=20 * 6 * 4)
-                UntrackedSharedMemory(
-                    name=name,
-                    create=True,
-                    size=largest_frame,
-                )
+                self.runtime_detection_shms[name] = [
+                    UntrackedSharedMemory(
+                        name=f"out-{name}", create=True, size=20 * 6 * 4
+                    ),
+                    UntrackedSharedMemory(
+                        name=name,
+                        create=True,
+                        size=largest_frame,
+                    ),
+                ]
             except FileExistsError:
                 pass
 

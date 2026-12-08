@@ -22,14 +22,17 @@ from frigate.const import (
     CACHE_DIR,
     CLIPS_DIR,
     EXPORT_DIR,
+    FFMPEG_STDIN_INPUT,
     MAX_PLAYLIST_SECONDS,
     PREVIEW_FRAME_TYPE,
+    join_path,
 )
 from frigate.ffmpeg_presets import (
     EncodeTypeEnum,
     parse_preset_hardware_acceleration_encode,
 )
 from frigate.models import Export, Previews, Recordings, ReviewSegment
+from frigate.util.config import bundled_ffmpeg_path
 from frigate.util.ffmpeg import run_ffmpeg_with_progress
 from frigate.util.time import is_current_hour
 
@@ -582,7 +585,7 @@ class RecordingExporter(threading.Thread):
         return meta_path
 
     def save_thumbnail(self, id: str) -> str:
-        thumb_path = os.path.join(CLIPS_DIR, f"export/{id}.webp")
+        thumb_path = join_path(CLIPS_DIR, f"export/{id}.webp")
 
         if self.user_provided_image is not None and os.path.isfile(
             self.user_provided_image
@@ -623,7 +626,9 @@ class RecordingExporter(threading.Thread):
 
             diff = max(0.0, float(self.start_time) - float(preview.start_time))
             ffmpeg_cmd = [
-                "/usr/lib/ffmpeg/8.0/bin/ffmpeg",  # hardcode path for exports thumbnail due to missing libwebp support
+                bundled_ffmpeg_path(
+                    "8.0"
+                ),  # hardcode path for exports thumbnail due to missing libwebp support
                 "-hide_banner",
                 "-loglevel",
                 "warning",
@@ -726,7 +731,7 @@ class RecordingExporter(threading.Thread):
                     f"file 'http://127.0.0.1:{internal_port}/vod/{self.camera}/start/{float(chunk[0].start_time)}/end/{float(chunk[-1].end_time)}/index.m3u8'"
                 )
 
-            ffmpeg_input = "-y -protocol_whitelist pipe,file,http,tcp -f concat -safe 0 -i /dev/stdin"
+            ffmpeg_input = f"-y -protocol_whitelist pipe,file,http,tcp -f concat -safe 0 -i {FFMPEG_STDIN_INPUT}"
 
         if self.ffmpeg_input_args is not None and self.ffmpeg_output_args is not None:
             hwaccel_args = (
@@ -808,7 +813,7 @@ class RecordingExporter(threading.Thread):
                 if file > end_file:
                     break
 
-                playlist_lines.append(f"file '{os.path.join(preview_dir, file)}'")
+                playlist_lines.append(f"file '{join_path(preview_dir, file)}'")
                 playlist_lines.append("duration 0.12")
 
             if playlist_lines:
@@ -850,9 +855,7 @@ class RecordingExporter(threading.Thread):
                     f"outpoint {int(preview.end_time - self.end_time)}"
                 )
 
-        ffmpeg_input = (
-            "-y -protocol_whitelist pipe,file,tcp -f concat -safe 0 -i /dev/stdin"
-        )
+        ffmpeg_input = f"-y -protocol_whitelist pipe,file,tcp -f concat -safe 0 -i {FFMPEG_STDIN_INPUT}"
 
         if self.ffmpeg_input_args is not None and self.ffmpeg_output_args is not None:
             hwaccel_args = (
@@ -1007,8 +1010,8 @@ def migrate_exports(ffmpeg: FfmpegConfig, camera_names: list[str]) -> None:
                 break
 
         id = f"{camera}_{''.join(random.choices(string.ascii_lowercase + string.digits, k=6))}"
-        video_path = os.path.join(EXPORT_DIR, export_file)
-        thumb_path = os.path.join(
+        video_path = join_path(EXPORT_DIR, export_file)
+        thumb_path = join_path(
             CLIPS_DIR, f"export/{id}.jpg"
         )  # use jpg because webp encoder can't get quality low enough
 

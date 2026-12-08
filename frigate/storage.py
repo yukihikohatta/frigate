@@ -11,7 +11,7 @@ from peewee import SQL, fn
 from frigate.config import FrigateConfig
 from frigate.const import RECORD_DIR, REPLAY_CAMERA_PREFIX
 from frigate.models import Event, Recordings
-from frigate.util.builtin import clear_and_unlink
+from frigate.util.builtin import unlink_if_not_in_use
 
 logger = logging.getLogger(__name__)
 bandwidth_equation = Recordings.segment_size / (
@@ -187,9 +187,11 @@ class StorageMaintainer(threading.Thread):
             # Delete recordings not retained indefinitely
             if not keep:
                 try:
-                    clear_and_unlink(Path(recording.path), missing_ok=False)
-                    deleted_recordings.append(recording)
-                    deleted_segments_size += recording.segment_size
+                    if unlink_if_not_in_use(
+                        Path(recording.path), clear=True, missing_ok=False
+                    ):
+                        deleted_recordings.append(recording)
+                        deleted_segments_size += recording.segment_size
                 except FileNotFoundError:
                     # this file was not found so we must assume no space was cleaned up
                     pass
@@ -218,9 +220,11 @@ class StorageMaintainer(threading.Thread):
                     break
 
                 try:
-                    clear_and_unlink(Path(recording.path), missing_ok=False)
-                    deleted_segments_size += recording.segment_size
-                    deleted_recordings.append(recording)
+                    if unlink_if_not_in_use(
+                        Path(recording.path), clear=True, missing_ok=False
+                    ):
+                        deleted_segments_size += recording.segment_size
+                        deleted_recordings.append(recording)
                 except FileNotFoundError:
                     # this file was not found so we must assume no space was cleaned up
                     pass

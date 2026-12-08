@@ -57,7 +57,9 @@ class TestHttpExport(BaseTestHttp):
         )
 
     def test_create_export_case_uses_wall_clock_time(self):
-        with patch("frigate.api.export.time.time", return_value=1234.5):
+        # Windows cannot convert naive local times before the epoch back to
+        # timestamps, so the patched clocks stay well after it
+        with patch("frigate.api.export.time.time", return_value=1700001234.5):
             with AuthTestClient(self.app) as client:
                 response = client.post(
                     "/cases",
@@ -69,12 +71,12 @@ class TestHttpExport(BaseTestHttp):
 
         assert response.status_code == 200
         response_json = response.json()
-        assert response_json["created_at"] == 1234.5
-        assert response_json["updated_at"] == 1234.5
+        assert response_json["created_at"] == 1700001234.5
+        assert response_json["updated_at"] == 1700001234.5
 
         case = ExportCase.get(ExportCase.id == response_json["id"])
-        assert case.created_at.timestamp() == 1234.5
-        assert case.updated_at.timestamp() == 1234.5
+        assert case.created_at.timestamp() == 1700001234.5
+        assert case.updated_at.timestamp() == 1700001234.5
 
     def test_update_export_case_refreshes_updated_at(self):
         case = ExportCase.create(
@@ -85,7 +87,7 @@ class TestHttpExport(BaseTestHttp):
             updated_at=10,
         )
 
-        with patch("frigate.api.export.time.time", return_value=2222.0):
+        with patch("frigate.api.export.time.time", return_value=1700002222.0):
             with AuthTestClient(self.app) as client:
                 response = client.patch(
                     f"/cases/{case.id}",
@@ -97,7 +99,7 @@ class TestHttpExport(BaseTestHttp):
         refreshed = ExportCase.get(ExportCase.id == case.id)
         assert refreshed.name == "New name"
         assert refreshed.description == "Updated"
-        assert refreshed.updated_at.timestamp() == 2222.0
+        assert refreshed.updated_at.timestamp() == 1700002222.0
 
     def test_delete_export_case_delete_exports_cancels_queued_jobs(self):
         case = ExportCase.create(

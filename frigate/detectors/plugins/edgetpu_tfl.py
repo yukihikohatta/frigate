@@ -7,6 +7,7 @@ import cv2
 import numpy as np
 from pydantic import ConfigDict, Field
 
+from frigate.const import IS_WINDOWS
 from frigate.detectors.detection_api import DetectionApi
 from frigate.detectors.detector_config import BaseDetectorConfig, ModelTypeEnum
 from frigate.util.model import xyxy_to_xywh_for_nms
@@ -17,6 +18,9 @@ except ModuleNotFoundError:
     from ai_edge_litert.interpreter import Interpreter, load_delegate
 
 logger = logging.getLogger(__name__)
+
+# the Edge TPU runtime for Windows installs edgetpu.dll
+EDGETPU_LIBRARY = "edgetpu.dll" if IS_WINDOWS else "libedgetpu.so.1.0"
 
 DETECTOR_KEY = "edgetpu"
 
@@ -55,7 +59,7 @@ class EdgeTpuTfl(DetectionApi):
                 device_config["device"] if "device" in device_config else "auto"
             )
             logger.info(f"Attempting to load TPU as {device_type}")
-            edge_tpu_delegate = load_delegate("libedgetpu.so.1.0", device_config)
+            edge_tpu_delegate = load_delegate(EDGETPU_LIBRARY, device_config)
             logger.info("TPU found")
             self.interpreter = Interpreter(
                 model_path=detector_config.model.path,
