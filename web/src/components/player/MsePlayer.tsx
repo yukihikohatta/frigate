@@ -5,6 +5,7 @@ import {
   PlayerStatsType,
   VideoResolutionType,
 } from "@/types/live";
+import { FrigateConfig } from "@/types/frigateConfig";
 import {
   SetStateAction,
   useCallback,
@@ -14,6 +15,10 @@ import {
   useState,
 } from "react";
 import { isIOS, isSafari } from "react-device-detect";
+import useSWR from "swr";
+
+const VIDEO_CODEC_PATTERN = /\b(?:avc[13]|hvc1|hev1|av01|vp0[89])\b/i;
+const TRANSCODE_STARTUP_SECONDS = 12;
 
 type MSEPlayerProps = {
   camera: string;
@@ -76,6 +81,28 @@ function MSEPlayer({
     "liveFallbackTimeout",
     3,
   );
+  const { data: config } = useSWR<FrigateConfig>("config");
+  const configuredSource = config?.go2rtc?.streams?.[camera];
+  const negotiationTimeout = useRef(3000);
+
+  useEffect(() => {
+    const sources = Array.isArray(configuredSource)
+      ? configuredSource
+      : [configuredSource];
+    const transcodesVideo = sources.some(
+      (source) =>
+        typeof source === "string" &&
+        source.startsWith("ffmpeg:") &&
+        /#video=(?!copy(?:#|$))[^#]+/.test(source),
+    );
+    // An on-demand encoder must start and receive a camera keyframe before
+    // go2rtc can answer the MSE request.
+    negotiationTimeout.current =
+      Math.max(
+        fallbackTimeout ?? 3,
+        transcodesVideo ? TRANSCODE_STARTUP_SECONDS : 0,
+      ) * 1000;
+  }, [configuredSource, fallbackTimeout]);
 
   const videoRef = useRef<HTMLVideoElement>(null);
   const wsRef = useRef<WebSocket | null>(null);
@@ -384,7 +411,7 @@ function MSEPlayer({
               // @ts-expect-error for typing
               value: codecs(MediaSource.isTypeSupported),
             },
-            (fallbackTimeout ?? 3) * 1000,
+            negotiationTimeout.current,
           ).catch(() => {
             if (wsRef.current) {
               onDisconnect();
@@ -414,7 +441,7 @@ function MSEPlayer({
               type: "mse",
               value: codecs(MediaSource.isTypeSupported),
             },
-            (fallbackTimeout ?? 3) * 1000,
+            negotiationTimeout.current,
           ).catch(() => {
             // Only report errors if we actually had a connection that failed
             // If WS wasn't connected, this is a stale sourceopen event from a previous connection
@@ -437,11 +464,26 @@ function MSEPlayer({
     }
     play();
 
+    onmessageRef.current["error"] = (msg) => {
+      if (msg.type === "error") {
+        onDisconnect();
+        handleError("startup", "The server could not start MediaSource.");
+      }
+    };
+
     onmessageRef.current["mse"] = (msg) => {
       if (msg.type !== "mse") return;
 
       // Store the codec value for error logging
       mseCodecRef.current = msg.value;
+
+      // When the browser cannot decode the stream's video, go2rtc may still
+      // negotiate its audio codecs, leaving the live view without a picture.
+      if (!VIDEO_CODEC_PATTERN.test(msg.value)) {
+        onDisconnect();
+        handleError("mse-decode", "The server returned an audio-only stream.");
+        return;
+      }
 
       let sb: SourceBuffer | undefined;
       try {
@@ -456,6 +498,16 @@ function MSEPlayer({
             onDisconnect();
           }
           handleError("mse-decode", "Safari reported InvalidStateError.");
+          return;
+        } else if (
+          e instanceof DOMException &&
+          e.name === "NotSupportedError"
+        ) {
+          onDisconnect();
+          handleError(
+            "mse-decode",
+            "The browser rejected the negotiated codecs.",
+          );
           return;
         } else {
           throw e; // Re-throw if it's not the error we're handling

@@ -902,6 +902,7 @@ export function RecordingView({
                   timeRange={currentTimeRange}
                   cameraPreviews={allPreviews ?? []}
                   startTimestamp={playbackStart}
+                  persistentControls
                   hotKeys={
                     exportMode != "select" && debugReplayMode != "select"
                   }

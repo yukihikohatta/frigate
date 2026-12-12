@@ -5,6 +5,7 @@ import logging
 import os
 import re
 import shutil
+from pathlib import Path
 from typing import Any
 
 from ruamel.yaml import YAML
@@ -15,6 +16,7 @@ from frigate.const import (
     EXPORT_DIR,
     INCLUDED_FFMPEG_VERSIONS,
     REDACTED_CREDENTIAL_SENTINEL,
+    WINDOWS,
 )
 from frigate.util.builtin import deep_merge
 from frigate.util.services import get_video_properties
@@ -27,10 +29,17 @@ DEFAULT_CONFIG_FILE = os.path.join(CONFIG_DIR, "config.yml")
 # ffmpeg commands are built as strings and split on whitespace, so a custom path
 # must stay a single plain token
 _CUSTOM_FFMPEG_PATH = re.compile(r"/[\w.+@/-]+")
+_WINDOWS_FFMPEG_PATH = re.compile(r"[a-zA-Z]:[/\\][\w .+@()/\\-]*")
 
 
 def is_valid_ffmpeg_path(path: str) -> bool:
     """Check that a custom ffmpeg path has no whitespace, quotes or shell syntax."""
+    if WINDOWS:
+        return (
+            path == "default"
+            or path in INCLUDED_FFMPEG_VERSIONS
+            or _WINDOWS_FFMPEG_PATH.fullmatch(path) is not None
+        )
     return not path.startswith("/") or _CUSTOM_FFMPEG_PATH.fullmatch(path) is not None
 
 
@@ -43,6 +52,13 @@ def resolve_ffmpeg_path(path: str, binary: str = "ffmpeg") -> str:
     revert. Custom install paths (anything absolute) are used as-is, unless
     they fail `is_valid_ffmpeg_path`, which also falls back to the default.
     """
+    if WINDOWS:
+        if _WINDOWS_FFMPEG_PATH.fullmatch(path):
+            root = path
+        else:
+            root = os.environ.get("FRIGATE_FFMPEG_ROOT")
+        return (Path(root) / "bin" / f"{binary}.exe").as_posix() if root else binary
+
     if (
         path == "default"
         or not is_valid_ffmpeg_path(path)
@@ -75,8 +91,8 @@ def redact_credential(obj: dict[str, Any], key: str) -> None:
 def find_config_file() -> str:
     config_path = os.environ.get("CONFIG_FILE", DEFAULT_CONFIG_FILE)
 
-    if not os.path.isfile(config_path):
-        config_path = config_path.replace("yml", "yaml")
+    if not os.path.isfile(config_path) and Path(config_path).suffix == ".yml":
+        config_path = str(Path(config_path).with_suffix(".yaml"))
 
     return config_path
 

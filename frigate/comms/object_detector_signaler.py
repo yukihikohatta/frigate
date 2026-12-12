@@ -4,21 +4,23 @@ import threading
 
 import zmq
 
-SOCKET_PUB = "ipc:///tmp/cache/detector_pub"
-SOCKET_SUB = "ipc:///tmp/cache/detector_sub"
+from frigate.comms.local_transport import LocalContext, connect_local, local_endpoint
+
+SOCKET_PUB = local_endpoint("detector_pub", 3)
+SOCKET_SUB = local_endpoint("detector_sub", 4)
 
 
 class ZmqProxyRunner(threading.Thread):
-    def __init__(self, context: zmq.Context[zmq.Socket]) -> None:
+    def __init__(self, context: LocalContext) -> None:
         super().__init__(name="detector_proxy")
         self.context = context
 
     def run(self) -> None:
         """Run the proxy."""
         incoming = self.context.socket(zmq.XSUB)
-        incoming.bind(SOCKET_PUB)
+        self.context.bind_local(incoming, SOCKET_PUB)
         outgoing = self.context.socket(zmq.XPUB)
-        outgoing.bind(SOCKET_SUB)
+        self.context.bind_local(outgoing, SOCKET_SUB)
 
         # Blocking: This will unblock (via exception) when we destroy the context
         # The incoming and outgoing sockets will be closed automatically
@@ -33,7 +35,7 @@ class DetectorProxy:
     """Proxies object detection signals."""
 
     def __init__(self) -> None:
-        self.context = zmq.Context()
+        self.context = LocalContext()
         self.runner = ZmqProxyRunner(self.context)
         self.runner.start()
 
@@ -52,7 +54,7 @@ class ObjectDetectorPublisher:
         self.topic = f"{self.topic_base}{topic}"
         self.context = zmq.Context()
         self.socket = self.context.socket(zmq.PUB)
-        self.socket.connect(SOCKET_PUB)
+        connect_local(self.socket, SOCKET_PUB)
 
     def publish(self, sub_topic: str = "") -> None:
         """Publish message."""
@@ -73,7 +75,7 @@ class ObjectDetectorSubscriber:
         self.context = zmq.Context()
         self.socket = self.context.socket(zmq.SUB)
         self.socket.setsockopt_string(zmq.SUBSCRIBE, self.topic)
-        self.socket.connect(SOCKET_SUB)
+        connect_local(self.socket, SOCKET_SUB)
 
     def check_for_update(self, timeout: float = 5) -> str | None:
         """Returns message or None if no update."""

@@ -17,6 +17,7 @@ from frigate.const import (
     EXPORT_DIR,
     RECORD_DIR,
     THUMB_DIR,
+    WINDOWS,
 )
 from frigate.models import (
     Event,
@@ -26,6 +27,7 @@ from frigate.models import (
     RecordingsToDelete,
     ReviewSegment,
 )
+from frigate.util.config import resolve_ffmpeg_path
 
 logger = logging.getLogger(__name__)
 
@@ -34,8 +36,8 @@ logger = logging.getLogger(__name__)
 SAFETY_THRESHOLD = 0.5
 
 FFPROBE_PATH = (
-    f"/usr/lib/ffmpeg/{DEFAULT_FFMPEG_VERSION}/bin/ffprobe"
-    if DEFAULT_FFMPEG_VERSION
+    resolve_ffmpeg_path("default", "ffprobe")
+    if WINDOWS or DEFAULT_FFMPEG_VERSION
     else "ffprobe"
 )
 

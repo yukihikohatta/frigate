@@ -1,7 +1,6 @@
 """Path and file utilities."""
 
 import base64
-import fcntl
 import logging
 import os
 import time
@@ -15,6 +14,11 @@ from numpy import ndarray
 from frigate.const import CLIPS_DIR, THUMB_DIR
 from frigate.models import Event
 from frigate.util.image import get_snapshot_bytes, relative_box_to_absolute
+
+if os.name == "nt":
+    import msvcrt
+else:
+    import fcntl
 
 logger = logging.getLogger(__name__)
 
@@ -275,8 +279,8 @@ class FileLock:
     """
     A file-based lock for coordinating access to resources across processes.
 
-    Uses fcntl.flock() for proper POSIX file locking on Linux. Supports timeouts,
-    stale lock detection, and can be used as a context manager.
+    Supports timeouts and can be used as a context manager. Stale lock file
+    cleanup is available with POSIX locking.
 
     Example:
         ```python
@@ -336,6 +340,11 @@ class FileLock:
         Returns:
             True if lock was cleaned up, False otherwise
         """
+        if os.name == "nt":
+            # Windows handles release locks on exit. Keep the file so later
+            # acquirers always lock the same byte.
+            return False
+
         try:
             if self.lock_path.exists():
                 # Check if lock file is older than stale_timeout
@@ -358,6 +367,9 @@ class FileLock:
         Returns:
             True if lock is stale, False otherwise
         """
+        if os.name == "nt":
+            return False
+
         try:
             if self.lock_path.exists():
                 lock_age = time.time() - self.lock_path.stat().st_mtime
@@ -369,7 +381,7 @@ class FileLock:
 
     def acquire(self, timeout: int | None = None) -> bool:
         """
-        Acquire the file lock using fcntl.flock().
+        Acquire the file lock using the operating system's locking mechanism.
 
         Args:
             timeout: Maximum time to wait for lock in seconds (uses instance timeout if None)
@@ -396,7 +408,10 @@ class FileLock:
             start_time = time.time()
             while time.time() - start_time < timeout:
                 try:
-                    fcntl.flock(self._fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    if os.name == "nt":
+                        msvcrt.locking(self._fd, msvcrt.LK_NBLCK, 1)
+                    else:
+                        fcntl.flock(self._fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
                     self._acquired = True
                     logger.debug(f"Acquired lock: {self.lock_path}")
                     return True
@@ -430,16 +445,17 @@ class FileLock:
         """
         Release the file lock.
 
-        This closes the file descriptor and removes the lock file.
+        This closes the file descriptor, releasing the operating system lock.
         """
         if not self._acquired:
             return
 
         try:
-            # Close file descriptor and release fcntl lock
+            # Closing the descriptor releases the Windows byte-range lock.
             if self._fd is not None:
                 try:
-                    fcntl.flock(self._fd, fcntl.LOCK_UN)
+                    if os.name != "nt":
+                        fcntl.flock(self._fd, fcntl.LOCK_UN)
                     os.close(self._fd)
                 except Exception as e:
                     logger.warning(f"Error closing lock file descriptor: {e}")
@@ -447,7 +463,7 @@ class FileLock:
                     self._fd = None
 
             # Remove lock file
-            if self.lock_path.exists():
+            if os.name != "nt" and self.lock_path.exists():
                 self.lock_path.unlink()
                 logger.debug(f"Released lock: {self.lock_path}")
 

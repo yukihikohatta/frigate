@@ -95,6 +95,10 @@ def capture_frames(
                     break
 
                 continue
+            finally:
+                # Windows frame buffers are views over the mapped payload.
+                # Drop the view before closing its mapping below.
+                del frame_buffer
 
             frame_rate.update()
 

@@ -16,6 +16,8 @@ models
 *.csv
 frigate/version.py
 web/build
+/web/dist/
+/windows/data/
 web/node_modules
 web/coverage
 web/.env

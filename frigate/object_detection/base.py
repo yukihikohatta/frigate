@@ -139,7 +139,7 @@ class DetectorRunner(FrigateProcess):
     def run(self) -> None:
         self.pre_run_setup(self.config.logger)
 
-        frame_manager = SharedMemoryFrameManager()
+        frame_manager = SharedMemoryFrameManager(raw_tensor=True)
         object_detector = LocalObjectDetector(detector_config=self.detector_config)
         detector_publisher = ObjectDetectorPublisher()
 
@@ -279,7 +279,7 @@ class AsyncDetectorRunner(FrigateProcess):
     def run(self) -> None:
         self.pre_run_setup(self.config.logger)
 
-        self._frame_manager = SharedMemoryFrameManager()
+        self._frame_manager = SharedMemoryFrameManager(raw_tensor=True)
         self._publisher = ObjectDetectorPublisher()
         self._detector = AsyncLocalObjectDetector(
             detector_config=self.detector_config, stop_event=self.stop_event

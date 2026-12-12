@@ -131,13 +131,14 @@ class FFMpegConverter(threading.Thread):
         )
 
         # write a PREVIEW at fps and 1 key frame per clip
-        self.ffmpeg_cmd = parse_preset_hardware_acceleration_encode(
-            config.ffmpeg.ffmpeg_path,
+        ffmpeg_args = parse_preset_hardware_acceleration_encode(
+            "",
             "default",
-            input="-f concat -y -protocol_whitelist pipe,file -safe 0 -threads 1 -i /dev/stdin",
-            output=f"-threads 1 -g {PREVIEW_KEYFRAME_INTERVAL} -bf 0 -b:v {PREVIEW_QUALITY_BIT_RATES[self.config.record.preview.quality]}{PREVIEW_QMAX_PARAM[self.config.record.preview.quality]} {FPS_VFR_PARAM} -movflags +faststart -pix_fmt yuv420p {self.path}",
+            input="-f concat -y -protocol_whitelist pipe,file -safe 0 -threads 1 -i pipe:0",
+            output=f"-threads 1 -g {PREVIEW_KEYFRAME_INTERVAL} -bf 0 -b:v {PREVIEW_QUALITY_BIT_RATES[self.config.record.preview.quality]}{PREVIEW_QMAX_PARAM[self.config.record.preview.quality]} {FPS_VFR_PARAM} -movflags +faststart -pix_fmt yuv420p",
             type=EncodeTypeEnum.preview,
         )
+        self.ffmpeg_cmd = [config.ffmpeg.ffmpeg_path, *ffmpeg_args.split(), self.path]
 
     def run(self) -> None:
         # generate input list
@@ -163,9 +164,9 @@ class FFMpegConverter(threading.Thread):
 
         try:
             p = sp.run(
-                self.ffmpeg_cmd.split(" "),
+                self.ffmpeg_cmd,
                 input="\n".join(playlist),
-                encoding="ascii",
+                encoding="utf-8",
                 capture_output=True,
             )
         except BlockingIOError:
@@ -174,9 +175,9 @@ class FFMpegConverter(threading.Thread):
             )
             time.sleep(2)
             p = sp.run(
-                self.ffmpeg_cmd.split(" "),
+                self.ffmpeg_cmd,
                 input="\n".join(playlist),
-                encoding="ascii",
+                encoding="utf-8",
                 capture_output=True,
             )
 

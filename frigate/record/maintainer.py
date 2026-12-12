@@ -35,6 +35,7 @@ from frigate.const import (
     MAX_SEGMENT_DURATION,
     MAX_SEGMENTS_IN_CACHE,
     RECORD_DIR,
+    WINDOWS,
 )
 from frigate.models import Recordings, ReviewSegment
 from frigate.review.types import SeverityEnum
@@ -43,6 +44,51 @@ from frigate.util.services import get_video_properties
 logger = logging.getLogger(__name__)
 
 STALE_RECORDINGS_INFO_TTL = MAX_SEGMENTS_IN_CACHE * MAX_SEGMENT_DURATION * 2
+
+
+if WINDOWS:
+    import ctypes
+    from ctypes import wintypes
+
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    open_file = kernel32.CreateFileW
+    open_file.argtypes = (
+        wintypes.LPCWSTR,
+        wintypes.DWORD,
+        wintypes.DWORD,
+        wintypes.LPVOID,
+        wintypes.DWORD,
+        wintypes.DWORD,
+        wintypes.HANDLE,
+    )
+    open_file.restype = wintypes.HANDLE
+    close_file = kernel32.CloseHandle
+    close_file.argtypes = (wintypes.HANDLE,)
+    close_file.restype = wintypes.BOOL
+
+
+def is_segment_being_written(path: str) -> bool:
+    """On Windows, test whether a writer still holds the recording segment."""
+    if not WINDOWS:
+        return False
+
+    file_share_read_or_delete = 1 | 4
+    open_existing = 3
+    sharing_violation = 32
+    generic_read = 0x80000000
+    handle = open_file(
+        os.path.normpath(path),
+        generic_read,
+        file_share_read_or_delete,
+        None,
+        open_existing,
+        0,
+        None,
+    )
+    if handle == ctypes.c_void_p(-1).value:
+        return ctypes.get_last_error() == sharing_violation
+    close_file(handle)
+    return False
 
 
 class SegmentInfo:
@@ -119,15 +165,15 @@ class RecordingMaintainer(threading.Thread):
             basename = os.path.splitext(cache)[0]
             try:
                 camera, date = basename.rsplit("@", maxsplit=1)
+                start_time = datetime.datetime.strptime(
+                    date, CACHE_SEGMENT_FORMAT
+                ).astimezone(datetime.UTC)
             except ValueError:
                 if not self.unexpected_cache_files_logged:
                     logger.warning("Skipping unexpected files in cache")
                     self.unexpected_cache_files_logged = True
                 continue
 
-            start_time = datetime.datetime.strptime(
-                date, CACHE_SEGMENT_FORMAT
-            ).astimezone(datetime.UTC)
             if (
                 camera not in newest_cache_segments
                 or start_time > newest_cache_segments[camera]["start_time"]
@@ -155,17 +201,21 @@ class RecordingMaintainer(threading.Thread):
                 )
 
         files_in_use = []
-        for process in psutil.process_iter():
-            try:
-                if process.name() != "ffmpeg":
+        # On Windows, enumerating FFmpeg handles can deadlock on busy pipes.
+        # The per-segment sharing check below detects active writers there.
+        if not WINDOWS:
+            cache_root = os.path.normcase(os.path.normpath(CACHE_DIR))
+            for process in psutil.process_iter():
+                try:
+                    if process.name() not in ("ffmpeg", "ffmpeg.exe"):
+                        continue
+                    file_list = process.open_files()
+                    if file_list:
+                        for nt in file_list:
+                            if os.path.normcase(os.path.dirname(nt.path)) == cache_root:
+                                files_in_use.append(os.path.basename(nt.path))
+                except psutil.Error:
                     continue
-                file_list = process.open_files()
-                if file_list:
-                    for nt in file_list:
-                        if nt.path.startswith(CACHE_DIR):
-                            files_in_use.append(nt.path.split("/")[-1])
-            except psutil.Error:
-                continue
 
         # group recordings by camera (skip in-use for validation/moving)
         grouped_recordings: defaultdict[str, list[dict[str, Any]]] = defaultdict(list)
@@ -175,19 +225,19 @@ class RecordingMaintainer(threading.Thread):
                 continue
 
             cache_path = os.path.join(CACHE_DIR, cache)
+            if is_segment_being_written(cache_path):
+                continue
             basename = os.path.splitext(cache)[0]
             try:
                 camera, date = basename.rsplit("@", maxsplit=1)
+                start_time = datetime.datetime.strptime(
+                    date, CACHE_SEGMENT_FORMAT
+                ).astimezone(datetime.UTC)
             except ValueError:
                 if not self.unexpected_cache_files_logged:
                     logger.warning("Skipping unexpected files in cache")
                     self.unexpected_cache_files_logged = True
                 continue
-
-            # important that start_time is utc because recordings are stored and compared in utc
-            start_time = datetime.datetime.strptime(
-                date, CACHE_SEGMENT_FORMAT
-            ).astimezone(datetime.UTC)
 
             grouped_recordings[camera].append(
                 {
@@ -350,7 +400,10 @@ class RecordingMaintainer(threading.Thread):
             end_time, duration = self.end_time_cache[cache_path]
         else:
             segment_info = await get_video_properties(
-                self.config.ffmpeg, cache_path, get_duration=True
+                self.config.ffmpeg,
+                cache_path,
+                get_duration=True,
+                ffprobe_only=WINDOWS,
             )
 
             if not segment_info.get("has_valid_video", False):
@@ -398,8 +451,8 @@ class RecordingMaintainer(threading.Thread):
         # retention decision below depends on complete stats for the segment
         if (
             datetime.datetime.fromtimestamp(
-                most_recently_processed_frame_time
-            ).astimezone(datetime.UTC)
+                most_recently_processed_frame_time, tz=datetime.UTC
+            )
             < end_time
         ):
             return None
@@ -489,8 +542,9 @@ class RecordingMaintainer(threading.Thread):
         # discard), so waiting longer just fills the cache.
         else:
             retain_cutoff = datetime.datetime.fromtimestamp(
-                most_recently_processed_frame_time - record_config.event_pre_capture
-            ).astimezone(datetime.UTC)
+                most_recently_processed_frame_time - record_config.event_pre_capture,
+                tz=datetime.UTC,
+            )
 
             if end_time < retain_cutoff:
                 self.drop_segment(cache_path)

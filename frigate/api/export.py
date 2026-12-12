@@ -1101,8 +1101,10 @@ def _get_files_in_use() -> set[str]:
             file_list = process.open_files()
             if file_list:
                 for nt in file_list:
-                    if nt.path.startswith(EXPORT_DIR):
-                        files_in_use.add(nt.path.split("/")[-1])
+                    if os.path.normcase(os.path.dirname(nt.path)) == os.path.normcase(
+                        os.path.normpath(EXPORT_DIR)
+                    ):
+                        files_in_use.add(os.path.basename(nt.path))
         except psutil.Error:
             continue
     return files_in_use
@@ -1127,7 +1129,7 @@ def bulk_delete_exports(body: ExportBulkDeleteBody):
     files_in_use = _get_files_in_use()
 
     for export in exports:
-        if export.video_path.split("/")[-1] in files_in_use:
+        if os.path.basename(export.video_path) in files_in_use:
             return JSONResponse(
                 content={
                     "success": False,

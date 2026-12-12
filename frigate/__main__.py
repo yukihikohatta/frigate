@@ -4,20 +4,29 @@ import multiprocessing as mp
 import signal
 import sys
 import threading
+from multiprocessing.managers import SyncManager
 
 import ruamel.yaml
 from pydantic import ValidationError
 
 from frigate.app import FrigateApp
+from frigate.comms.local_transport import initialize_local_transport
 from frigate.config import FrigateConfig
 from frigate.log import setup_logging
 from frigate.util.config import find_config_file
+from frigate.util.process import ignore_console_break
 
 
 def main() -> None:
-    # Fork this manager so the forkserver does not start until the first
-    # worker process, after the config has applied environment_vars.
-    manager = mp.get_context("fork").Manager()
+    initialize_local_transport()
+
+    # On Linux, fork the manager so that the forkserver inherits the config's
+    # environment when it starts with the first worker. Windows uses spawn.
+    if sys.platform == "win32":
+        manager = SyncManager(ctx=mp.get_context("spawn"))
+        manager.start(initializer=ignore_console_break)
+    else:
+        manager = mp.get_context("fork").Manager()
     faulthandler.enable()
 
     # Setup the logging thread
@@ -31,6 +40,9 @@ def main() -> None:
 
     # Make sure we exit cleanly on SIGTERM.
     signal.signal(signal.SIGTERM, lambda sig, frame: sys.exit())
+    if sys.platform == "win32":
+        # A native supervisor uses CTRL_BREAK_EVENT to stop this process group.
+        signal.signal(signal.SIGBREAK, lambda sig, frame: sys.exit())
 
     # Parse the cli arguments.
     parser = argparse.ArgumentParser(
@@ -119,19 +131,22 @@ def main() -> None:
 
 
 if __name__ == "__main__":
-    mp.set_forkserver_preload(
-        [
-            # Standard library and core dependencies
-            "sqlite3",
-            # Third-party libraries commonly used in Frigate
-            "numpy",
-            "cv2",
-            "peewee",
-            "zmq",
-            "ruamel.yaml",
-            # Frigate core modules
-            "frigate.camera.maintainer",
-        ]
-    )
-    mp.set_start_method("forkserver", force=True)
+    if sys.platform == "win32":
+        mp.freeze_support()
+    else:
+        mp.set_forkserver_preload(
+            [
+                # Standard library and core dependencies
+                "sqlite3",
+                # Third-party libraries commonly used in Frigate
+                "numpy",
+                "cv2",
+                "peewee",
+                "zmq",
+                "ruamel.yaml",
+                # Frigate core modules
+                "frigate.camera.maintainer",
+            ]
+        )
+        mp.set_start_method("forkserver", force=True)
     main()

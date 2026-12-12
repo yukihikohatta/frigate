@@ -9,9 +9,11 @@ frames into.
 """
 
 import unittest
+import uuid
 from unittest.mock import MagicMock, patch
 
 from frigate.camera.maintainer import CameraMaintainer
+from frigate.util.image import SharedMemoryFrameManager, UntrackedSharedMemory
 
 
 class TestMaintainerUnlinkFrameSlotsOnRemove(unittest.TestCase):
@@ -23,6 +25,23 @@ class TestMaintainerUnlinkFrameSlotsOnRemove(unittest.TestCase):
         maintainer = CameraMaintainer.__new__(CameraMaintainer)
         maintainer.frame_manager = MagicMock()
         return maintainer
+
+    def test_runtime_detector_buffers_remain_attachable(self) -> None:
+        """A newly started worker can open both raw detector mappings."""
+        maintainer = self._make_maintainer()
+        tensors = SharedMemoryFrameManager(raw_tensor=True)
+        maintainer.runtime_tensors = tensors
+        name = uuid.uuid4().hex
+        maintainer._CameraMaintainer__retain_detector_buffers(name, 1024)
+        for key in (name, f"out-{name}"):
+            self.addCleanup(tensors.delete, key)
+        for key in (name, f"out-{name}"):
+            tensors.write(key)[0] = 42
+            reader = UntrackedSharedMemory(name=key)
+            try:
+                self.assertEqual(reader.buf[0], 42)
+            finally:
+                reader.close()
 
     def test_unlinks_only_segments_with_matching_prefix(self) -> None:
         maintainer = self._make_maintainer()

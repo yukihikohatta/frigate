@@ -9,7 +9,7 @@ import requests
 from pydantic import BaseModel, ConfigDict, Field
 from pydantic.fields import PrivateAttr
 
-from frigate.const import DEFAULT_ATTRIBUTE_LABEL_MAP, MODEL_CACHE_DIR
+from frigate.const import DEFAULT_ATTRIBUTE_LABEL_MAP, LABELMAP_PATH, MODEL_CACHE_DIR
 from frigate.plus import PlusApi
 from frigate.util.builtin import generate_color_palette, load_labels
 
@@ -129,7 +129,7 @@ class ModelConfig(BaseModel):
         super().__init__(**config)
 
         self._merged_labelmap = {
-            **load_labels(config.get("labelmap_path", "/labelmap.txt")),
+            **load_labels(config.get("labelmap_path", LABELMAP_PATH)),
             **config.get("labelmap", {}),
         }
         self._colormap = {}

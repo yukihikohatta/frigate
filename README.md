@@ -31,6 +31,8 @@ Use of a GPU or AI accelerator is highly recommended. AI accelerators will outpe
 
 View the documentation at https://docs.frigate.video
 
+For this port's native Windows x64 setup, see the [Windows guide](windows/README.md).
+
 ## Donations
 
 If you would like to make a donation to support development, please use [Github Sponsors](https://github.com/sponsors/blakeblackshear).

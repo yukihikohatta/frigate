@@ -1,19 +1,41 @@
 import os
 import re
+from pathlib import Path
 
-INSTALL_DIR = "/opt/frigate"
-CONFIG_DIR = "/config"
+WINDOWS = os.name == "nt"
+INSTALL_DIR = (
+    Path(__file__).resolve().parents[1].as_posix() if WINDOWS else "/opt/frigate"
+)
+WINDOWS_DATA_DIR = Path(
+    os.environ.get("FRIGATE_WINDOWS_DATA_DIR", f"{INSTALL_DIR}/windows/data")
+)
+CONFIG_DIR = (WINDOWS_DATA_DIR / "config").as_posix() if WINDOWS else "/config"
 DEFAULT_DB_PATH = f"{CONFIG_DIR}/frigate.db"
 MODEL_CACHE_DIR = f"{CONFIG_DIR}/model_cache"
-BASE_DIR = "/media/frigate"
+BASE_DIR = (WINDOWS_DATA_DIR / "media").as_posix() if WINDOWS else "/media/frigate"
 CLIPS_DIR = f"{BASE_DIR}/clips"
 EXPORT_DIR = f"{BASE_DIR}/exports"
 FACE_DIR = f"{CLIPS_DIR}/faces"
 THUMB_DIR = f"{CLIPS_DIR}/thumbs"
 RECORD_DIR = f"{BASE_DIR}/recordings"
 TRIGGER_DIR = f"{CLIPS_DIR}/triggers"
-BIRDSEYE_PIPE = "/tmp/cache/birdseye"
-CACHE_DIR = "/tmp/cache"
+CACHE_DIR = (WINDOWS_DATA_DIR / "cache").as_posix() if WINDOWS else "/tmp/cache"
+BIRDSEYE_PIPE = f"{CACHE_DIR}/birdseye"
+LOG_DIR = (WINDOWS_DATA_DIR / "logs").as_posix() if WINDOWS else "/dev/shm/logs"
+LABELMAP_PATH = f"{INSTALL_DIR}/labelmap.txt" if WINDOWS else "/labelmap.txt"
+AUDIO_LABELMAP_PATH = (
+    f"{INSTALL_DIR}/audio-labelmap.txt" if WINDOWS else "/audio-labelmap.txt"
+)
+CPU_MODEL_PATH = (
+    os.environ.get("FRIGATE_CPU_MODEL_PATH", "/cpu_model.tflite")
+    if WINDOWS
+    else "/cpu_model.tflite"
+)
+CPU_AUDIO_MODEL_PATH = (
+    os.environ.get("FRIGATE_CPU_AUDIO_MODEL_PATH", "/cpu_audio_model.tflite")
+    if WINDOWS
+    else "/cpu_audio_model.tflite"
+)
 REPLAY_CAMERA_PREFIX = "_replay_"
 REPLAY_DIR = os.path.join(CLIPS_DIR, "replay")
 PLUS_ENV_VAR = "PLUS_API_KEY"
@@ -124,6 +146,7 @@ PREVIEW_FRAME_TYPE = "webp"
 # Record Values
 
 CACHE_SEGMENT_FORMAT = "%Y%m%d%H%M%S%z"
+FFMPEG_CACHE_SEGMENT_FORMAT = "%Y%m%d%H%M%S+0000" if WINDOWS else CACHE_SEGMENT_FORMAT
 MAX_PRE_CAPTURE = 60
 MAX_SEGMENT_DURATION = 600
 MAX_SEGMENTS_IN_CACHE = 6

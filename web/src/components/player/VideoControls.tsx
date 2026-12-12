@@ -105,6 +105,7 @@ export default function VideoControls({
   toggleFullscreen,
   containerRef,
 }: VideoControlsProps) {
+  const { t } = useTranslation("components/player");
   // layout
 
   const controlsContainerRef = useRef<HTMLDivElement | null>(null);
@@ -128,12 +129,18 @@ export default function VideoControls({
   );
 
   const onTogglePlay = useCallback(
-    (e: React.MouseEvent<HTMLDivElement>) => {
+    (e: React.MouseEvent<HTMLButtonElement>) => {
       e.stopPropagation();
       onPlayPause(!isPlaying);
     },
     [isPlaying, onPlayPause],
   );
+
+  const keepSpaceOnPlayButton = (e: React.KeyboardEvent<HTMLButtonElement>) => {
+    if (e.key === " ") {
+      e.stopPropagation();
+    }
+  };
 
   // volume control
 
@@ -241,13 +248,20 @@ export default function VideoControls({
       {features.seek && (
         <MdReplay10 className="size-5 cursor-pointer" onClick={onReplay} />
       )}
-      <div className="cursor-pointer" onClick={onTogglePlay}>
+      <button
+        type="button"
+        className="cursor-pointer rounded focus-visible:ring-2"
+        aria-label={t(isPlaying ? "controls.pause" : "controls.play")}
+        onClick={onTogglePlay}
+        onKeyDown={keepSpaceOnPlayButton}
+        onKeyUp={keepSpaceOnPlayButton}
+      >
         {isPlaying ? (
           <LuPause className="size-5 fill-primary text-primary" />
         ) : (
           <LuPlay className="size-5 fill-primary text-primary" />
         )}
-      </div>
+      </button>
       {features.seek && (
         <MdForward10 className="size-5 cursor-pointer" onClick={onSkip} />
       )}

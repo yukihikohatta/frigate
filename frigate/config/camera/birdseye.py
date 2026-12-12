@@ -1,6 +1,8 @@
 from enum import Enum
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
+
+from frigate.const import WINDOWS
 
 from ..base import FrigateBaseModel
 
@@ -58,6 +60,15 @@ class BirdseyeConfig(FrigateBaseModel):
         title="Restream RTSP",
         description="Re-stream the Birdseye output as an RTSP feed; enabling this will keep Birdseye running continuously.",
     )
+
+    @field_validator("restream")
+    @classmethod
+    def require_birdseye_pipe(cls, restream: bool) -> bool:
+        """Allow Birdseye RTSP restream when its video pipe is available."""
+        if WINDOWS and restream:
+            raise ValueError("Birdseye RTSP restream requires a Unix video pipe")
+        return restream
+
     width: int = Field(
         default=1280,
         title="Width",

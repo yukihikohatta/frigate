@@ -23,10 +23,7 @@ import { useTranslation } from "react-i18next";
 import ObjectTrackOverlay from "@/components/overlay/ObjectTrackOverlay";
 import { useIsAdmin } from "@/hooks/use-is-admin";
 
-// Android native hls does not seek correctly
-const USE_NATIVE_HLS = false;
-const HLS_MIME_TYPE = "application/vnd.apple.mpegurl" as const;
-const unsupportedErrorCodes = [
+const unsupportedErrorCodes: number[] = [
   MediaError.MEDIA_ERR_SRC_NOT_SUPPORTED,
   MediaError.MEDIA_ERR_DECODE,
 ];
@@ -45,6 +42,7 @@ type HlsVideoPlayerProps = {
   supportsFullscreen: boolean;
   fullscreen: boolean;
   frigateControls?: boolean;
+  persistentControls?: boolean;
   inpointOffset?: number;
   onClipEnded?: (currentTime: number) => void;
   onClipPrevious?: (diff: number) => void;
@@ -73,6 +71,7 @@ export default function HlsVideoPlayer({
   supportsFullscreen,
   fullscreen,
   frigateControls = true,
+  persistentControls = false,
   inpointOffset = 0,
   onClipEnded,
   onClipPrevious,
@@ -94,6 +93,44 @@ export default function HlsVideoPlayer({
   const { t } = useTranslation("components/player");
   const { data: config } = useSWR<FrigateConfig>("config");
   const isAdmin = useIsAdmin();
+  const playlistUrl = new URL(currentSource.playlist, window.location.href);
+  const isFrigateVod =
+    playlistUrl.origin === window.location.origin &&
+    playlistUrl.pathname.includes("/vod/");
+  const { data: version, isLoading: checkingVodVersion } = useSWR<string>(
+    isFrigateVod ? "version" : null,
+    { revalidateOnFocus: false },
+  );
+  const windowsVod =
+    isFrigateVod && typeof version === "string" && version.endsWith("-windows");
+  const [retryWithH264, setRetryWithH264] = useState(false);
+  const retryPosition = useRef<{ source: HlsSource; time: number }>(undefined);
+  if (
+    windowsVod &&
+    (retryWithH264 ||
+      !window.MediaSource?.isTypeSupported(
+        'video/mp4; codecs="hvc1.1.6.L153.B0"',
+      ))
+  ) {
+    playlistUrl.searchParams.set("compat", "h264");
+  }
+  const playlist = playlistUrl.toString();
+  const canRetryWithH264 =
+    windowsVod && playlistUrl.searchParams.get("compat") !== "h264";
+
+  const retryDecoder = useCallback(() => {
+    if (!canRetryWithH264) return false;
+
+    // Edge can advertise HEVC before the system decoder rejects the stream.
+    // When initial decoding fails, the media element may still report zero.
+    const time = videoRef.current?.currentTime ?? 0;
+    retryPosition.current = {
+      source: currentSource,
+      time: time > 0 ? time : (currentSource.startPosition ?? 0),
+    };
+    setRetryWithH264(true);
+    return true;
+  }, [canRetryWithH264, currentSource, videoRef]);
 
   // for detail stream context in History
   const currentTime = currentTimeOverride;
@@ -101,7 +138,6 @@ export default function HlsVideoPlayer({
   // playback
 
   const hlsRef = useRef<Hls>(undefined);
-  const [useHlsCompat, setUseHlsCompat] = useState(false);
   const [loadedMetadata, setLoadedMetadata] = useState(false);
   const [bufferTimeout, setBufferTimeout] = useState<NodeJS.Timeout>();
 
@@ -153,19 +189,7 @@ export default function HlsVideoPlayer({
   }, [videoRef, applyVideoDimensions]);
 
   useEffect(() => {
-    if (!videoRef.current) {
-      return;
-    }
-
-    if (USE_NATIVE_HLS && videoRef.current.canPlayType(HLS_MIME_TYPE)) {
-      return;
-    } else if (Hls.isSupported()) {
-      setUseHlsCompat(true);
-    }
-  }, [videoRef]);
-
-  useEffect(() => {
-    if (!videoRef.current) {
+    if (!videoRef.current || checkingVodVersion) {
       return;
     }
 
@@ -173,8 +197,8 @@ export default function HlsVideoPlayer({
 
     const currentPlaybackRate = videoRef.current.playbackRate;
 
-    if (!useHlsCompat) {
-      videoRef.current.src = currentSource.playlist;
+    if (!Hls.isSupported()) {
+      videoRef.current.src = playlist;
       videoRef.current.load();
       return;
     }
@@ -183,12 +207,24 @@ export default function HlsVideoPlayer({
     const hlsConfig: Partial<HlsConfig> = {
       maxBufferLength: 10,
       maxBufferSize: 20 * 1000 * 1000,
-      startPosition: currentSource.startPosition,
+      startPosition:
+        retryPosition.current?.source === currentSource
+          ? retryPosition.current.time
+          : currentSource.startPosition,
     };
 
     hlsRef.current = new Hls(hlsConfig);
+    hlsRef.current.on(Hls.Events.ERROR, (_, data) => {
+      if (
+        data.fatal &&
+        (data.type === Hls.ErrorTypes.MEDIA_ERROR ||
+          data.details === Hls.ErrorDetails.MANIFEST_INCOMPATIBLE_CODECS_ERROR)
+      ) {
+        retryDecoder();
+      }
+    });
     hlsRef.current.attachMedia(videoRef.current);
-    hlsRef.current.loadSource(currentSource.playlist);
+    hlsRef.current.loadSource(playlist);
     videoRef.current.playbackRate = currentPlaybackRate;
 
     return () => {
@@ -197,9 +233,17 @@ export default function HlsVideoPlayer({
       // set at the optimal point in time
       if (hlsRef.current) {
         hlsRef.current.destroy();
+        hlsRef.current = undefined;
       }
     };
-  }, [videoRef, hlsRef, useHlsCompat, currentSource]);
+  }, [
+    videoRef,
+    hlsRef,
+    retryDecoder,
+    currentSource,
+    checkingVodVersion,
+    playlist,
+  ]);
 
   // state handling
 
@@ -322,7 +366,7 @@ export default function HlsVideoPlayer({
           )}
           video={videoRef.current}
           isPlaying={isPlaying}
-          show={visible && (controls || controlsOpen)}
+          show={visible && (persistentControls || controls || controlsOpen)}
           muted={muted}
           volume={volume}
           features={{
@@ -557,23 +601,17 @@ export default function HlsVideoPlayer({
               }
             }}
             onError={(e) => {
-              if (
-                !hlsRef.current &&
-                // @ts-expect-error code does exist
-                unsupportedErrorCodes.includes(e.target.error.code) &&
-                videoRef.current
-              ) {
-                setLoadedMetadata(false);
-                setUseHlsCompat(true);
-              } else {
-                toast.error(
-                  // @ts-expect-error code does exist
-                  `Failed to play recordings (error ${e.target.error.code}): ${e.target.error.message}`,
-                  {
-                    position: "top-center",
-                  },
-                );
-              }
+              const error = e.currentTarget.error;
+              if (!error) return;
+              if (unsupportedErrorCodes.includes(error.code) && retryDecoder())
+                return;
+              toast.error(
+                t("toast.error.recordingPlaybackFailed", {
+                  code: error.code,
+                  message: error.message,
+                }),
+                { position: "top-center" },
+              );
             }}
           />
         </div>

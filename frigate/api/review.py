@@ -671,8 +671,8 @@ def motion_activity(
     # motion of 0 (from fillna) and an empty camera (from joining an empty set).
     df = df[df["camera"] != ""]
 
-    # change types for output
-    df.index = df.index.astype(int) // (10**9)
+    # Use 64-bit Unix seconds rather than the platform's default integer type.
+    df.index = df.index.as_unit("s").astype("int64")
     normalized = df.reset_index().to_dict("records")
     return JSONResponse(content=normalized)
 

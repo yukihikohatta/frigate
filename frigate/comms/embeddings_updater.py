@@ -8,10 +8,12 @@ from typing import Any
 
 import zmq
 
+from frigate.comms.local_transport import LocalContext, connect_local, local_endpoint
+
 logger = logging.getLogger(__name__)
 
 
-SOCKET_REP_REQ = "ipc:///tmp/cache/embeddings"
+SOCKET_REP_REQ = local_endpoint("embeddings", 1)
 
 
 class EmbeddingsRequestEnum(Enum):
@@ -37,9 +39,9 @@ class EmbeddingsRequestEnum(Enum):
 
 class EmbeddingsResponder:
     def __init__(self) -> None:
-        self.context = zmq.Context()
+        self.context = LocalContext()
         self.socket = self.context.socket(zmq.REP)
-        self.socket.bind(SOCKET_REP_REQ)
+        self.context.bind_local(self.socket, SOCKET_REP_REQ)
 
     def check_for_request(self, process: Callable) -> None:
         while True:  # load all messages that are queued
@@ -78,7 +80,7 @@ class EmbeddingsRequestor:
     def __init__(self) -> None:
         self.context = zmq.Context()
         self.socket = self.context.socket(zmq.REQ)
-        self.socket.connect(SOCKET_REP_REQ)
+        connect_local(self.socket, SOCKET_REP_REQ)
         self.lock = threading.Lock()
 
     def send_data(self, topic: str, data: Any) -> Any:

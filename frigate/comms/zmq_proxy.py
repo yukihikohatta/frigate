@@ -6,23 +6,24 @@ from typing import Generic, TypeVar
 
 import zmq
 
+from frigate.comms.local_transport import LocalContext, connect_local, local_endpoint
 from frigate.const import FAST_QUEUE_TIMEOUT
 
-SOCKET_PUB = "ipc:///tmp/cache/proxy_pub"
-SOCKET_SUB = "ipc:///tmp/cache/proxy_sub"
+SOCKET_PUB = local_endpoint("proxy_pub", 5)
+SOCKET_SUB = local_endpoint("proxy_sub", 6)
 
 
 class ZmqProxyRunner(threading.Thread):
-    def __init__(self, context: zmq.Context[zmq.Socket]) -> None:
+    def __init__(self, context: LocalContext) -> None:
         super().__init__(name="detection_proxy")
         self.context = context
 
     def run(self) -> None:
         """Run the proxy."""
         incoming = self.context.socket(zmq.XSUB)
-        incoming.bind(SOCKET_PUB)
+        self.context.bind_local(incoming, SOCKET_PUB)
         outgoing = self.context.socket(zmq.XPUB)
-        outgoing.bind(SOCKET_SUB)
+        self.context.bind_local(outgoing, SOCKET_SUB)
 
         # Blocking: This will unblock (via exception) when we destroy the context
         # The incoming and outgoing sockets will be closed automatically
@@ -37,7 +38,7 @@ class ZmqProxy:
     """Proxies video and audio detections."""
 
     def __init__(self) -> None:
-        self.context = zmq.Context()
+        self.context = LocalContext()
         self.runner = ZmqProxyRunner(self.context)
         self.runner.start()
 
@@ -59,7 +60,7 @@ class Publisher(Generic[T]):
         self.topic = f"{self.topic_base}{topic}"
         self.context = zmq.Context()
         self.socket = self.context.socket(zmq.PUB)
-        self.socket.connect(SOCKET_PUB)
+        connect_local(self.socket, SOCKET_PUB)
 
     def publish(self, payload: T, sub_topic: str = "") -> None:
         """Publish message."""
@@ -80,7 +81,7 @@ class Subscriber(Generic[T]):
         self.context = zmq.Context()
         self.socket = self.context.socket(zmq.SUB)
         self.socket.setsockopt_string(zmq.SUBSCRIBE, self.topic)
-        self.socket.connect(SOCKET_SUB)
+        connect_local(self.socket, SOCKET_SUB)
 
     def check_for_update(self, timeout: float | None = FAST_QUEUE_TIMEOUT) -> T | None:
         """Returns message or None if no update."""

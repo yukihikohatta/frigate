@@ -1,16 +1,26 @@
 """FFmpeg utility functions for managing ffmpeg processes."""
 
 import logging
+import os
 import subprocess as sp
 from collections.abc import Callable
 from typing import Any
 
-from frigate.const import PROCESS_PRIORITY_LOW
+from frigate.const import PROCESS_PRIORITY_LOW, WINDOWS
 from frigate.log import LogPipe
 
 
 def stop_ffmpeg(ffmpeg_process: sp.Popen[Any], logger: logging.Logger):
     logger.info("Terminating the existing ffmpeg process...")
+    if WINDOWS and ffmpeg_process.stdin is not None and ffmpeg_process.poll() is None:
+        try:
+            ffmpeg_process.stdin.write(b"q\n")
+            ffmpeg_process.stdin.flush()
+            ffmpeg_process.wait(timeout=3)
+            ffmpeg_process.stdin.close()
+            return
+        except (OSError, sp.TimeoutExpired):
+            pass
     ffmpeg_process.terminate()
     try:
         logger.info("Waiting for ffmpeg to exit gracefully...")
@@ -30,22 +40,28 @@ def start_or_restart_ffmpeg(
     if ffmpeg_process is not None:
         stop_ffmpeg(ffmpeg_process, logger)
 
+    # Windows strftime emits a time-zone name for %z. Generate the recording
+    # cache's timestamps in UTC with a literal offset instead.
+    env = {**os.environ, "TZ": "UTC0"} if WINDOWS else None
+    stdin = sp.PIPE if WINDOWS else sp.DEVNULL
     if frame_size is None:
         process = sp.Popen(
             ffmpeg_cmd,
             stdout=sp.DEVNULL,
             stderr=logpipe,
-            stdin=sp.DEVNULL,
+            stdin=stdin,
             start_new_session=True,
+            env=env,
         )
     else:
         process = sp.Popen(
             ffmpeg_cmd,
             stdout=sp.PIPE,
             stderr=logpipe,
-            stdin=sp.DEVNULL,
+            stdin=stdin,
             bufsize=frame_size * 10,
             start_new_session=True,
+            env=env,
         )
     return process
 
@@ -95,7 +111,7 @@ def run_ffmpeg_with_progress(
         to the parent process to avoid buffer-full deadlocks.
     """
     full_cmd = inject_progress_flags(cmd)
-    if use_low_priority:
+    if use_low_priority and not WINDOWS:
         full_cmd = ["nice", "-n", str(PROCESS_PRIORITY_LOW)] + full_cmd
 
     def emit(percent: float) -> None:
@@ -113,8 +129,11 @@ def run_ffmpeg_with_progress(
         stdin=sp.PIPE if stdin_payload is not None else None,
         stderr=sp.PIPE,
         text=True,
-        encoding="ascii",
+        encoding="utf-8",
         errors="replace",
+        creationflags=(
+            sp.BELOW_NORMAL_PRIORITY_CLASS if WINDOWS and use_low_priority else 0
+        ),
     )
     if process_started is not None:
         try:

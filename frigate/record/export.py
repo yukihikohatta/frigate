@@ -24,6 +24,7 @@ from frigate.const import (
     EXPORT_DIR,
     MAX_PLAYLIST_SECONDS,
     PREVIEW_FRAME_TYPE,
+    WINDOWS,
 )
 from frigate.ffmpeg_presets import (
     EncodeTypeEnum,
@@ -623,7 +624,9 @@ class RecordingExporter(threading.Thread):
 
             diff = max(0.0, float(self.start_time) - float(preview.start_time))
             ffmpeg_cmd = [
-                "/usr/lib/ffmpeg/8.0/bin/ffmpeg",  # hardcode path for exports thumbnail due to missing libwebp support
+                self.config.ffmpeg.ffmpeg_path
+                if WINDOWS
+                else "/usr/lib/ffmpeg/8.0/bin/ffmpeg",
                 "-hide_banner",
                 "-loglevel",
                 "warning",
@@ -726,7 +729,7 @@ class RecordingExporter(threading.Thread):
                     f"file 'http://127.0.0.1:{internal_port}/vod/{self.camera}/start/{float(chunk[0].start_time)}/end/{float(chunk[-1].end_time)}/index.m3u8'"
                 )
 
-            ffmpeg_input = "-y -protocol_whitelist pipe,file,http,tcp -f concat -safe 0 -i /dev/stdin"
+            ffmpeg_input = "-y -protocol_whitelist pipe,file,http,tcp -f concat -safe 0 -i pipe:0"
 
         if self.ffmpeg_input_args is not None and self.ffmpeg_output_args is not None:
             hwaccel_args = (
@@ -734,15 +737,14 @@ class RecordingExporter(threading.Thread):
                 if use_hwaccel
                 else None
             )
-            ffmpeg_cmd = (
-                parse_preset_hardware_acceleration_encode(
-                    self.config.ffmpeg.ffmpeg_path,
-                    hwaccel_args,
-                    f"{self.ffmpeg_input_args} {ffmpeg_input}".strip(),
-                    f"{self.ffmpeg_output_args} -movflags +faststart".strip(),
-                    EncodeTypeEnum.timelapse,
-                )
-            ).split(" ")
+            ffmpeg_args = parse_preset_hardware_acceleration_encode(
+                "",
+                hwaccel_args,
+                f"{self.ffmpeg_input_args} {ffmpeg_input}".strip(),
+                f"{self.ffmpeg_output_args} -movflags +faststart".strip(),
+                EncodeTypeEnum.timelapse,
+            )
+            ffmpeg_cmd = [self.config.ffmpeg.ffmpeg_path, *ffmpeg_args.split()]
         else:
             # Realtime/stream-copy export. Embed chapter metadata according to
             # the camera's configured chapter mode: per-recording-segment
@@ -757,13 +759,20 @@ class RecordingExporter(threading.Thread):
                 chapters_path = None
 
             chapter_args = (
-                f" -i {chapters_path} -map 0 -dn -map_metadata 1"
+                ["-i", chapters_path, "-map", "0", "-dn", "-map_metadata", "1"]
                 if chapters_path
-                else ""
+                else []
             )
-            ffmpeg_cmd = (
-                f"{self.config.ffmpeg.ffmpeg_path} -hide_banner {ffmpeg_input}{chapter_args} -c copy -movflags +faststart"
-            ).split(" ")
+            ffmpeg_cmd = [
+                self.config.ffmpeg.ffmpeg_path,
+                "-hide_banner",
+                *ffmpeg_input.split(),
+                *chapter_args,
+                "-c",
+                "copy",
+                "-movflags",
+                "+faststart",
+            ]
 
         # add metadata
         title = f"Frigate Recording for {self.camera}, {self.get_datetime_from_timestamp(self.start_time)} - {self.get_datetime_from_timestamp(self.end_time)}"
@@ -851,7 +860,7 @@ class RecordingExporter(threading.Thread):
                 )
 
         ffmpeg_input = (
-            "-y -protocol_whitelist pipe,file,tcp -f concat -safe 0 -i /dev/stdin"
+            "-y -protocol_whitelist pipe,file,tcp -f concat -safe 0 -i pipe:0"
         )
 
         if self.ffmpeg_input_args is not None and self.ffmpeg_output_args is not None:
@@ -860,19 +869,19 @@ class RecordingExporter(threading.Thread):
                 if use_hwaccel
                 else None
             )
-            ffmpeg_cmd = (
-                parse_preset_hardware_acceleration_encode(
-                    self.config.ffmpeg.ffmpeg_path,
-                    hwaccel_args,
-                    f"{self.ffmpeg_input_args} {TIMELAPSE_DATA_INPUT_ARGS} {ffmpeg_input}".strip(),
-                    f"{self.ffmpeg_output_args} -movflags +faststart".strip(),
-                    EncodeTypeEnum.timelapse,
-                )
-            ).split(" ")
+            ffmpeg_args = parse_preset_hardware_acceleration_encode(
+                "",
+                hwaccel_args,
+                f"{self.ffmpeg_input_args} {TIMELAPSE_DATA_INPUT_ARGS} {ffmpeg_input}".strip(),
+                f"{self.ffmpeg_output_args} -movflags +faststart".strip(),
+                EncodeTypeEnum.timelapse,
+            )
+            ffmpeg_cmd = [self.config.ffmpeg.ffmpeg_path, *ffmpeg_args.split()]
         else:
-            ffmpeg_cmd = (
-                f"{self.config.ffmpeg.ffmpeg_path} -hide_banner {ffmpeg_input} {codec} -movflags +faststart"
-            ).split(" ")
+            ffmpeg_cmd = [
+                self.config.ffmpeg.ffmpeg_path,
+                *f"-hide_banner {ffmpeg_input} {codec} -movflags +faststart".split(),
+            ]
 
         # add metadata
         title = f"Frigate Preview for {self.camera}, {self.get_datetime_from_timestamp(self.start_time)} - {self.get_datetime_from_timestamp(self.end_time)}"

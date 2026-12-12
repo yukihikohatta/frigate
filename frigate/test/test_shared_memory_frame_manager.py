@@ -6,13 +6,15 @@ in-process cache (e.g. TrackedObjectProcessor) still holds a ref to
 the old, smaller segment.
 """
 
+import os
 import unittest
 from types import SimpleNamespace
+from uuid import uuid4
 from unittest.mock import patch
 
 import numpy as np
 
-from frigate.util.image import SharedMemoryFrameManager
+from frigate.util.image import SharedMemoryFrameManager, UntrackedSharedMemory
 
 
 def _fake_shm(size: int) -> SimpleNamespace:
@@ -20,6 +22,7 @@ def _fake_shm(size: int) -> SimpleNamespace:
     return SimpleNamespace(size=size, buf=bytearray(size), close=lambda: None)
 
 
+@patch.object(SharedMemoryFrameManager, "frame_header", None)
 class TestSharedMemoryFrameManagerGet(unittest.TestCase):
     def test_get_reopens_when_cached_segment_is_smaller_than_shape(self) -> None:
         """A cached ref to an older smaller segment must be dropped and the
@@ -131,6 +134,7 @@ class TestSharedMemoryFrameManagerGet(unittest.TestCase):
         self.assertEqual(arr.shape, (1620, 1920))
 
 
+@patch.object(SharedMemoryFrameManager, "frame_header", None)
 class TestSharedMemoryFrameManagerGetRecreatesLargerSegment(unittest.TestCase):
     """End-to-end-style: simulates the full unlink-and-recreate cycle."""
 
@@ -150,6 +154,36 @@ class TestSharedMemoryFrameManagerGetRecreatesLargerSegment(unittest.TestCase):
 
         self.assertIsNotNone(arr_large)
         self.assertEqual(arr_large.shape, (1620, 1920))
+
+
+@unittest.skipUnless(os.name == "nt", "Windows page-rounded mappings")
+class TestWindowsSharedMemoryFrameManager(unittest.TestCase):
+    def test_attached_frame_has_its_logical_size(self) -> None:
+        owner = SharedMemoryFrameManager()
+        consumer = SharedMemoryFrameManager()
+        name = f"frigate_test_{uuid4().hex}"
+        self.addCleanup(owner.delete, name)
+        self.addCleanup(consumer.close, name)
+        owner.create(name, 12)
+        writer = consumer.write(name)
+        self.assertEqual(len(writer), 12)
+        writer[:] = bytes(range(12))
+        del writer
+        frame = consumer.get(name, (3, 4))
+        self.assertEqual(frame.tolist(), [[0, 1, 2, 3], [4, 5, 6, 7], [8, 9, 10, 11]])
+        del frame
+        self.assertIsNone(consumer.get(name, (3, 5)))
+
+    def test_attached_detector_input_starts_at_first_byte(self) -> None:
+        name = f"frigate_test_{uuid4().hex}"
+        tensor = UntrackedSharedMemory(name=name, create=True, size=27)
+        self.addCleanup(tensor.close)
+        consumer = SharedMemoryFrameManager(raw_tensor=True)
+        self.addCleanup(consumer.close, name)
+        tensor.buf[:] = bytes(range(27))
+        frame = consumer.get(name, (1, 3, 3, 3))
+        self.assertIsNotNone(frame)
+        self.assertEqual(frame.flatten().tolist(), list(range(27)))
 
 
 if __name__ == "__main__":

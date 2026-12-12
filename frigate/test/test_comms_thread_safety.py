@@ -14,6 +14,11 @@ from frigate.comms import config_updater, embeddings_updater, inter_process
 from frigate.comms.config_updater import ConfigPublisher, ConfigSubscriber
 from frigate.comms.embeddings_updater import EmbeddingsRequestor
 from frigate.comms.inter_process import InterProcessRequestor
+from frigate.comms.local_transport import (
+    LocalContext,
+    connect_local,
+    initialize_local_transport,
+)
 from frigate.comms.webpush import WebPushClient
 
 THREADS = 8
@@ -28,9 +33,14 @@ class TestSharedRequestor(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.address = f"ipc://{os.path.join(self.tmp.name, 'comms')}"
         self.stop = threading.Event()
-        self.context = zmq.Context()
+        initialize_local_transport()
+        self.context = LocalContext()
         self.responder = self.context.socket(zmq.REP)
-        self.responder.bind(self.address)
+        if os.name == "nt":
+            self.context.bind_local(self.responder, "tcp://127.0.0.1:0")
+            self.address = self.responder.last_endpoint.decode()
+        else:
+            self.responder.bind(self.address)
         self.responder_thread = threading.Thread(target=self._respond)
         self.responder_thread.start()
 
@@ -92,10 +102,18 @@ class TestSharedRequestor(unittest.TestCase):
 class TestSharedConfigPublisher(unittest.TestCase):
     def test_frames_stay_paired_across_threads(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
-            address = f"ipc://{os.path.join(tmp, 'config')}"
+            initialize_local_transport()
+            address = (
+                "tcp://127.0.0.1:0"
+                if os.name == "nt"
+                else f"ipc://{os.path.join(tmp, 'config')}"
+            )
 
             with patch.object(config_updater, "SOCKET_PUB_SUB", address):
                 publisher = ConfigPublisher()
+
+            address = publisher.socket.last_endpoint.decode()
+            with patch.object(config_updater, "SOCKET_PUB_SUB", address):
                 subscriber = ConfigSubscriber("config/")
 
             # a subscription that is still connecting drops messages
@@ -140,6 +158,31 @@ class TestSharedConfigPublisher(unittest.TestCase):
             self.assertEqual(received, THREADS * PUBLISH_CALLS)
             subscriber.stop()
             publisher.stop()
+
+
+@unittest.skipUnless(os.name == "nt", "Windows TCP transport")
+class TestWindowsLocalTransport(unittest.TestCase):
+    def test_only_frigate_workers_can_send_messages(self) -> None:
+        initialize_local_transport()
+        with LocalContext() as server, zmq.Context() as client:
+            with server.socket(zmq.PULL) as receiver:
+                server.bind_local(receiver, "tcp://127.0.0.1:0")
+                address = receiver.last_endpoint.decode()
+                with client.socket(zmq.PUSH) as sender:
+                    sender.linger = 0
+                    connect_local(sender, address)
+                    server_key = sender.curve_serverkey
+                    sender.send_string("trusted")
+                    self.assertTrue(receiver.poll(5000))
+                    self.assertEqual(receiver.recv_string(), "trusted")
+
+                with client.socket(zmq.PUSH) as sender:
+                    sender.linger = 0
+                    sender.curve_publickey, sender.curve_secretkey = zmq.curve_keypair()
+                    sender.curve_serverkey = server_key
+                    sender.connect(address)
+                    sender.send_string("untrusted")
+                    self.assertFalse(receiver.poll(500))
 
 
 class FakeConfigSubscriber:

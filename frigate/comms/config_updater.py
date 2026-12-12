@@ -8,16 +8,18 @@ from typing import Any
 
 import zmq
 
-SOCKET_PUB_SUB = "ipc:///tmp/cache/config"
+from frigate.comms.local_transport import LocalContext, connect_local, local_endpoint
+
+SOCKET_PUB_SUB = local_endpoint("config", 0)
 
 
 class ConfigPublisher:
     """Publishes config changes to different processes."""
 
     def __init__(self) -> None:
-        self.context = zmq.Context()
+        self.context = LocalContext()
         self.socket = self.context.socket(zmq.PUB)
-        self.socket.bind(SOCKET_PUB_SUB)
+        self.context.bind_local(self.socket, SOCKET_PUB_SUB)
         self.stop_event: MpEvent = mp.Event()
         self.lock = threading.Lock()
 
@@ -42,7 +44,7 @@ class ConfigSubscriber:
         self.context = zmq.Context()
         self.socket = self.context.socket(zmq.SUB)
         self.socket.setsockopt_string(zmq.SUBSCRIBE, topic)
-        self.socket.connect(SOCKET_PUB_SUB)
+        connect_local(self.socket, SOCKET_PUB_SUB)
 
     def check_for_update(self) -> tuple[str, Any] | tuple[None, None]:
         """Returns updated config or None if no update."""

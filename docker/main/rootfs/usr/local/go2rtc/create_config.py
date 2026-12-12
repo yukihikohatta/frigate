@@ -10,7 +10,7 @@ from ruamel.yaml import YAML
 
 sys.path.insert(0, "/opt/frigate")
 from frigate.config.env import substitute_frigate_vars
-from frigate.const import BIRDSEYE_PIPE
+from frigate.const import BIRDSEYE_PIPE, WINDOWS
 from frigate.ffmpeg_presets import parse_preset_hardware_acceleration_encode
 from frigate.util.config import (
     find_config_file,
@@ -49,7 +49,8 @@ try:
 except FileNotFoundError:
     config: dict[str, Any] = {}
 
-go2rtc_config: dict[str, Any] = config.get("go2rtc", {})
+config = config or {}
+go2rtc_config: dict[str, Any] = config.get("go2rtc") or {}
 
 # Need to enable CORS for go2rtc so the frigate integration / card work automatically
 if go2rtc_config.get("api") is None:
@@ -170,7 +171,7 @@ for name in list(go2rtc_config.get("streams", {})):
             continue
 
 # add birdseye restream stream if enabled
-if config.get("birdseye", {}).get("restream", False):
+if not WINDOWS and config.get("birdseye", {}).get("restream", False):
     birdseye: dict[str, Any] = config.get("birdseye")
 
     input = f"-f rawvideo -pix_fmt yuv420p -video_size {birdseye.get('width', 1280)}x{birdseye.get('height', 720)} -r 10 -i {BIRDSEYE_PIPE}"
@@ -181,6 +182,14 @@ if config.get("birdseye", {}).get("restream", False):
     else:
         go2rtc_config["streams"] = {"birdseye": ffmpeg_cmd}
 
-# Write go2rtc_config to /dev/shm/go2rtc.yaml
-with open("/dev/shm/go2rtc.yaml", "w") as f:
+if WINDOWS:
+    for service, address in {
+        "api": "127.0.0.1:1984",
+        "rtsp": "127.0.0.1:8554",
+        "webrtc": "127.0.0.1:8555",
+    }.items():
+        go2rtc_config.setdefault(service, {})["listen"] = address
+
+output_path = os.environ["FRIGATE_GO2RTC_CONFIG_PATH"] if WINDOWS else "/dev/shm/go2rtc.yaml"
+with open(output_path, "w", encoding="utf-8") as f:
     yaml.dump(go2rtc_config, f)

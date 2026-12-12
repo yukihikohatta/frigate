@@ -4,6 +4,7 @@ import logging
 import multiprocessing as mp
 import os
 import pathlib
+import signal
 import subprocess
 import threading
 from collections.abc import Callable
@@ -15,6 +16,12 @@ from setproctitle import setproctitle
 import frigate.log
 from frigate.config.logger import LoggerConfig
 from frigate.const import CONFIG_DIR
+
+
+def ignore_console_break() -> None:
+    """Let the parent coordinate worker shutdown after a Windows console break."""
+    if hasattr(signal, "SIGBREAK"):
+        signal.signal(signal.SIGBREAK, signal.SIG_IGN)
 
 
 class BaseProcess(mp.Process):
@@ -55,7 +62,9 @@ class FrigateProcess(BaseProcess):
         self.__memray_tracker = None
 
     def pre_run_setup(self, logConfig: LoggerConfig | None = None) -> None:
-        os.nice(self.priority)
+        ignore_console_break()
+        if hasattr(os, "nice"):
+            os.nice(self.priority)
         setproctitle(self.name)
         threading.current_thread().name = f"process:{self.name}"
         faulthandler.enable()

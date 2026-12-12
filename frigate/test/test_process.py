@@ -28,7 +28,8 @@ def _run_main_and_report(result_queue) -> None:
 
     Runs in a fresh interpreter so no earlier test has started the forkserver.
     """
-    mp.set_start_method("forkserver", force=True)
+    if sys.platform != "win32":
+        mp.set_start_method("forkserver", force=True)
 
     def load(**kwargs):
         os.environ[ENV_KEY] = "applied"

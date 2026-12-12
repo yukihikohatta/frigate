@@ -5,14 +5,15 @@ import json
 import logging
 import os
 import re
-import resource
 import shutil
 import signal
 import subprocess as sp
 import time
 import traceback
+from contextlib import suppress
 from datetime import datetime
 from enum import Enum
+from pathlib import Path
 from typing import Any
 
 import cv2
@@ -21,6 +22,7 @@ import py3nvml.py3nvml as nvml
 import requests
 
 from frigate.const import (
+    CACHE_DIR,
     DRIVER_AMD,
     DRIVER_ENV_VAR,
     FFMPEG_HWACCEL_NVIDIA,
@@ -33,6 +35,13 @@ logger = logging.getLogger(__name__)
 
 
 def restart_frigate():
+    if os.name == "nt":
+        if os.environ.get("FRIGATE_WINDOWS_SUPERVISED") == "1":
+            (Path(CACHE_DIR) / ".restart_requested").touch()
+        else:
+            signal.raise_signal(signal.SIGINT)
+        return
+
     proc = psutil.Process(1)
     # if this is running via s6, sigterm pid 1
     if proc.name() == "s6-svscan":
@@ -47,7 +56,8 @@ def print_stack(sig, frame):
 
 
 def listen():
-    signal.signal(signal.SIGUSR1, print_stack)
+    if hasattr(signal, "SIGUSR1"):
+        signal.signal(signal.SIGUSR1, print_stack)
 
 
 def get_cgroups_version() -> str:
@@ -105,6 +115,9 @@ def get_docker_memlimit_bytes() -> int:
 
 def get_cpu_stats() -> dict[str, dict]:
     """Get cpu usages for each process id"""
+    if os.name == "nt":
+        return _get_windows_cpu_stats()
+
     usages = {}
     docker_memlimit = get_docker_memlimit_bytes() / 1024
     total_mem = os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES") / 1024
@@ -168,6 +181,48 @@ def get_cpu_stats() -> dict[str, dict]:
     return usages
 
 
+def _get_windows_cpu_stats() -> dict[str, dict]:
+    """Read telemetry from native process counters."""
+    system_mem = psutil.virtual_memory()
+    usages = {
+        "frigate.full_system": {
+            "cpu": str(psutil.cpu_percent()),
+            "mem": str(system_mem.percent),
+        }
+    }
+    process = psutil.Process()
+    worker_pids = {child.pid for child in process.children(recursive=True)}
+    worker_pids.add(process.pid)
+    attrs = [
+        "pid",
+        "name",
+        "cpu_percent",
+        "cpu_times",
+        "create_time",
+        "memory_info",
+        "cmdline",
+    ]
+    now = time.time()
+
+    for process in psutil.process_iter(attrs):
+        info = process.info
+        if info["pid"] not in worker_pids and info["name"] != "go2rtc.exe":
+            continue
+        if info["cpu_times"] is None or info["memory_info"] is None:
+            continue
+        cpu_times = info["cpu_times"]
+        elapsed = max(now - (info["create_time"] or now), 1)
+        average = 100 * (cpu_times.user + cpu_times.system) / elapsed
+        usages[str(info["pid"])] = {
+            "cpu": str(info["cpu_percent"] or 0),
+            "cpu_average": str(round(average, 2)),
+            "mem": str(round(100 * info["memory_info"].rss / system_mem.total, 1)),
+            "cmdline": clean_camera_user_pass(" ".join(info["cmdline"] or [])),
+        }
+
+    return usages
+
+
 def get_physical_interfaces(interfaces) -> list:
     if not interfaces:
         return []
@@ -189,6 +244,9 @@ def get_physical_interfaces(interfaces) -> list:
 def get_bandwidth_stats(config) -> dict[str, dict]:
     """Get bandwidth usages for each ffmpeg process id"""
     usages = {}
+    if os.name == "nt":
+        return usages
+
     top_command = ["nethogs", "-t", "-v0", "-c5", "-d1"] + get_physical_interfaces(
         config.telemetry.network_interfaces
     )
@@ -1398,6 +1456,9 @@ def get_nvidia_driver_info() -> dict[str, Any]:
 
 def auto_detect_hwaccel() -> str:
     """Detect hwaccel args by default."""
+    if os.name == "nt":
+        return ""
+
     try:
         cuda = False
         vaapi = False
@@ -1429,13 +1490,15 @@ def auto_detect_hwaccel() -> str:
 
 
 async def get_video_properties(
-    ffmpeg, url: str, get_duration: bool = False
+    ffmpeg, url: str, get_duration: bool = False, *, ffprobe_only: bool = False
 ) -> dict[str, Any]:
+    """Probe a video source, optionally using only the bounded FFprobe process."""
+
     async def probe_with_ffprobe(
         url: str,
         rtsp_transport: str | None = None,
     ) -> tuple[bool, int, int, str | None, float]:
-        """Fallback using ffprobe: returns (valid, width, height, codec, duration)."""
+        """Return validity, dimensions, codec, and duration using FFprobe."""
         cmd = [ffmpeg.ffprobe_path]
         if rtsp_transport:
             cmd += ["-rtsp_transport", rtsp_transport]
@@ -1463,8 +1526,9 @@ async def get_video_properties(
                     clean_camera_user_pass(url),
                     rtsp_transport or "default",
                 )
-                proc.kill()
-                await proc.wait()
+                with suppress(ProcessLookupError):
+                    proc.kill()
+                await proc.communicate()
                 return False, 0, 0, None, -1
 
             if proc.returncode != 0:
@@ -1517,10 +1581,9 @@ async def get_video_properties(
 
     is_rtsp = url.startswith("rtsp://")
 
-    if is_rtsp:
-        # skip cv2 for RTSP: its FFmpeg backend has a hardcoded ~30s internal
-        # timeout that cannot be shortened per-call, and ffprobe bounded by
-        # -rw_timeout handles RTSP probing reliably
+    if is_rtsp or ffprobe_only:
+        # FFprobe enforces a short deadline for RTSP and for callers that
+        # need to avoid blocking inside OpenCV when opening a source.
         has_video, width, height, fourcc, duration = await probe_with_ffprobe(url)
     else:
         # try cv2 first for local files, HTTP, RTMP
@@ -1616,6 +1679,12 @@ def process_logs(
 
 
 def set_file_limit() -> None:
+    """Raise the POSIX file descriptor limit when available."""
+    if os.name == "nt":
+        return
+
+    import resource
+
     # Newer versions of containerd 2.X+ impose a very low soft file limit of 1024
     # This applies to OSs like HA OS (see https://github.com/home-assistant/operating-system/issues/4110)
     # Attempt to increase this limit
@@ -1635,6 +1704,10 @@ def get_fs_type(path: str) -> str:
     bestMatch = ""
     fsType = ""
     for part in psutil.disk_partitions(all=True):
+        if os.name == "nt":
+            if Path(path).drive.casefold() == Path(part.mountpoint).drive.casefold():
+                return part.fstype
+            continue
         if path.startswith(part.mountpoint) and len(bestMatch) < len(part.mountpoint):
             fsType = part.fstype
             bestMatch = part.mountpoint
@@ -1642,22 +1715,29 @@ def get_fs_type(path: str) -> str:
 
 
 def calculate_shm_requirements(config) -> dict:
-    try:
-        storage_stats = shutil.disk_usage("/dev/shm")
-    except (FileNotFoundError, OSError):
-        return {}
-
-    total_mb = round(storage_stats.total / pow(2, 20), 1)
-    used_mb = round(storage_stats.used / pow(2, 20), 1)
-    free_mb = round(storage_stats.free / pow(2, 20), 1)
-
-    # required for log files + nginx cache
-    min_req_shm = 40 + 10
+    if os.name == "nt":
+        # Named mappings use pageable memory without a separate filesystem quota.
+        system_mem = psutil.virtual_memory()
+        total_mb = round(system_mem.total / 2**20, 1)
+        free_mb = round(system_mem.available / 2**20, 1)
+        used_mb = round(total_mb - free_mb, 1)
+        mount_type = "Windows shared memory"
+        min_req_shm = 0
+    else:
+        try:
+            storage_stats = shutil.disk_usage("/dev/shm")
+        except (FileNotFoundError, OSError):
+            return {}
+        total_mb = round(storage_stats.total / 2**20, 1)
+        used_mb = round(storage_stats.used / 2**20, 1)
+        free_mb = round(storage_stats.free / 2**20, 1)
+        mount_type = get_fs_type("/dev/shm")
+        min_req_shm = 40 + 10  # log files and nginx cache
 
     if config.birdseye.restream:
         min_req_shm += 8
 
-    available_shm = total_mb - min_req_shm
+    available_shm = (free_mb if os.name == "nt" else total_mb) - min_req_shm
     cam_total_frame_size = 0.0
 
     for camera in config.cameras.values():
@@ -1685,7 +1765,7 @@ def calculate_shm_requirements(config) -> dict:
         "total": total_mb,
         "used": used_mb,
         "free": free_mb,
-        "mount_type": get_fs_type("/dev/shm"),
+        "mount_type": mount_type,
         "available": round(available_shm, 1),
         "camera_frame_size": cam_total_frame_size,
         "shm_frame_count": shm_frame_count,

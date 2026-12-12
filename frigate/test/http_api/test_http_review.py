@@ -1,4 +1,4 @@
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 
 from fastapi import Request
 from peewee import DoesNotExist
@@ -686,17 +686,20 @@ class TestHttpReview(BaseTestHttp):
             assert len(response_json) == 0
 
     def test_review_activity_motion(self):
-        now = int(datetime.now().timestamp())
+        # Ensure the timeline preserves timestamps beyond the signed 32-bit range.
+        start = int(datetime(2040, 1, 1, tzinfo=UTC).timestamp())
+        one_minute_later = start + 60
 
         with AuthTestClient(self.app) as client:
-            one_m = int((datetime.now() + timedelta(minutes=1)).timestamp())
             id = "123456.random"
             id2 = "123451.random"
-            super().insert_mock_recording(id, now + 1, now + 2, motion=101)
-            super().insert_mock_recording(id2, one_m + 1, one_m + 2, motion=200)
+            super().insert_mock_recording(id, start + 1, start + 2, motion=101)
+            super().insert_mock_recording(
+                id2, one_minute_later + 1, one_minute_later + 2, motion=200
+            )
             params = {
-                "after": now,
-                "before": one_m + 3,
+                "after": start,
+                "before": one_minute_later + 3,
                 "scale": 1,
             }
             response = client.get("/review/activity/motion", params=params)
@@ -706,11 +709,15 @@ class TestHttpReview(BaseTestHttp):
             # gap-fill buckets between the two recordings are dropped.
             assert len(response_json) == 2
             self.assertDictEqual(
-                {"motion": 50.5, "camera": "front_door", "start_time": now + 1},
+                {"motion": 50.5, "camera": "front_door", "start_time": start + 1},
                 response_json[0],
             )
             self.assertDictEqual(
-                {"motion": 100.0, "camera": "front_door", "start_time": one_m + 1},
+                {
+                    "motion": 100.0,
+                    "camera": "front_door",
+                    "start_time": one_minute_later + 1,
+                },
                 response_json[1],
             )
 

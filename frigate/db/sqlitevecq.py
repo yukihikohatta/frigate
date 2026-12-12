@@ -7,6 +7,8 @@ import regex
 from peewee import DatabaseError
 from playhouse.sqliteq import SqliteQueueDatabase
 
+from frigate.const import WINDOWS
+
 logger = logging.getLogger(__name__)
 
 REGEXP_TIMEOUT_SECONDS = 1.0
@@ -36,7 +38,12 @@ class SqliteVecQueueDatabase(SqliteQueueDatabase):
         conn.enable_load_extension(True)
 
         try:
-            conn.load_extension(self.sqlite_vec_path)
+            if WINDOWS:
+                import sqlite_vec
+
+                sqlite_vec.load(conn)
+            else:
+                conn.load_extension(self.sqlite_vec_path)
         except conn.OperationalError:
             logger.error("Unable to load the sqlite-vec extension")
             self.load_vec_extension = False

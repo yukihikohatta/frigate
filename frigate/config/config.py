@@ -18,7 +18,7 @@ from pydantic import (
 )
 from ruamel.yaml import YAML
 
-from frigate.const import REGEX_JSON
+from frigate.const import CPU_MODEL_PATH, REGEX_JSON, WINDOWS
 from frigate.detectors import DetectorConfig, ModelConfig
 from frigate.detectors.detector_config import BaseDetectorConfig
 from frigate.plus import PlusApi
@@ -93,7 +93,14 @@ DEFAULT_MODEL = {
     "path": "/openvino-model/ssdlite_mobilenet_v2.xml",
     "labelmap_path": "/openvino-model/coco_91cl_bkgr.txt",
 }
-NEW_CONFIG_DETECTORS = {"ov": {"type": "openvino", "device": "CPU"}}
+NEW_CONFIG_OVERRIDES = (
+    {"detectors": DEFAULT_DETECTORS, "tls": {"enabled": False}}
+    if WINDOWS
+    else {
+        "detectors": {"ov": {"type": "openvino", "device": "CPU"}},
+        "model": DEFAULT_MODEL,
+    }
+)
 DEFAULT_DETECT_DIMENSIONS = {"width": 1280, "height": 720}
 
 
@@ -109,7 +116,7 @@ DEFAULT_CONFIG = f"""
 mqtt:
   enabled: False
 
-{_render_default_yaml({"detectors": NEW_CONFIG_DETECTORS, "model": DEFAULT_MODEL})}
+{_render_default_yaml(NEW_CONFIG_OVERRIDES)}
 cameras: {{}}  # No cameras defined, UI wizard should be used
 version: {CURRENT_CONFIG_VERSION}
 """
@@ -746,7 +753,7 @@ class FrigateConfig(FrigateBaseModel):
                 if detector_config.type == "cpu" or detector_config.type.endswith(
                     "_tfl"
                 ):
-                    model_config["path"] = "/cpu_model.tflite"
+                    model_config["path"] = CPU_MODEL_PATH
                 elif detector_config.type == "edgetpu":
                     model_config["path"] = "/edgetpu_model.tflite"
                 elif detector_config.type == "openvino":

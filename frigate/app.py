@@ -42,6 +42,7 @@ from frigate.const import (
     RECORD_DIR,
     THUMB_DIR,
     TRIGGER_DIR,
+    WINDOWS,
 )
 from frigate.data_processing.types import DataProcessorMetrics
 from frigate.db.sqlitevecq import SqliteVecQueueDatabase
@@ -197,10 +198,11 @@ class FrigateApp:
 
         if len(router.diff) > 0:
             logger.info("Making backup of DB before migrations...")
-            shutil.copyfile(
-                self.config.database.path,
-                self.config.database.path.replace("frigate.db", "backup.db"),
+            db_path = Path(self.config.database.path)
+            backup_path = db_path.with_name(
+                "backup.db" if db_path.name == "frigate.db" else f"{db_path.stem}.backup.db"
             )
+            shutil.copyfile(db_path, backup_path)
 
         router.run()
 
@@ -226,7 +228,7 @@ class FrigateApp:
 
     def init_go2rtc(self) -> None:
         for proc in psutil.process_iter(["pid", "name"]):
-            if proc.info["name"] == "go2rtc":
+            if proc.info["name"] in ("go2rtc", "go2rtc.exe"):
                 logger.info(f"go2rtc process pid: {proc.info['pid']}")
                 self.processes["go2rtc"] = proc.info["pid"]
 
@@ -646,7 +648,8 @@ class FrigateApp:
         logger.info("Stopping...")
 
         # used by the docker healthcheck
-        Path("/dev/shm/.frigate-is-stopping").touch()
+        if not WINDOWS:
+            Path("/dev/shm/.frigate-is-stopping").touch()
 
         # Cancel any running motion search jobs before setting stop_event
         stop_all_motion_search_jobs()
@@ -663,8 +666,7 @@ class FrigateApp:
 
         # stop the audio process
         if self.audio_process:
-            self.audio_process.terminate()
-            self.audio_process.join()
+            self.stop_worker(self.audio_process)
 
         # stop the onvif controller
         if self.onvif_controller:
@@ -686,14 +688,9 @@ class FrigateApp:
         empty_and_close_queue(self.timeline_queue)
         logger.info("Timeline queue closed")
 
-        self.output_processor.terminate()
-        self.output_processor.join()
-
-        self.recording_process.terminate()
-        self.recording_process.join()
-
-        self.review_segment_process.terminate()
-        self.review_segment_process.join()
+        self.stop_worker(self.output_processor)
+        self.stop_worker(self.recording_process)
+        self.stop_worker(self.review_segment_process)
 
         self.dispatcher.stop()
         self.ptz_autotracker_thread.join()
@@ -723,3 +720,12 @@ class FrigateApp:
 
         _stop_logging()
         self.metrics_manager.shutdown()
+
+    @staticmethod
+    def stop_worker(process: mp.Process) -> None:
+        """Allow Windows workers to close their FFmpeg pipes before terminating."""
+        if WINDOWS:
+            process.join(timeout=4)
+        if process.is_alive():
+            process.terminate()
+        process.join()

@@ -1,6 +1,10 @@
 import datetime
+import json
+import os
 import sys
+import tempfile
 import unittest
+from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 
 # Mock complex imports before importing maintainer, saving originals so we can
@@ -17,7 +21,11 @@ for name in _MOCKED_MODULES:
 
 # Now import the class under test
 from frigate.config import FrigateConfig, RetainModeEnum  # noqa: E402
-from frigate.record.maintainer import RecordingMaintainer  # noqa: E402
+from frigate.record.maintainer import (  # noqa: E402
+    RecordingMaintainer,
+    is_segment_being_written,
+)
+from frigate.util.services import get_video_properties  # noqa: E402
 
 # Restore original modules (or remove mock if there was no original)
 for name, orig in _originals.items():
@@ -27,7 +35,117 @@ for name, orig in _originals.items():
         sys.modules[name] = orig
 
 
+@unittest.skipUnless(os.name == "nt", "Windows file sharing")
+class TestWindowsRecordingSegment(unittest.TestCase):
+    def test_detects_unfinalized_segment(self):
+        with tempfile.TemporaryDirectory() as directory:
+            segment = Path(directory) / "segment.mp4"
+            with segment.open("wb") as writer:
+                writer.write(b"segment")
+                self.assertTrue(is_segment_being_written(str(segment)))
+            self.assertFalse(is_segment_being_written(str(segment)))
+
+
 class TestMaintainer(unittest.IsolatedAsyncioTestCase):
+    async def test_windows_probes_recording_with_ffprobe_without_opening_opencv(self):
+        config = MagicMock(spec=FrigateConfig)
+        config.ffmpeg = MagicMock(ffprobe_path="ffprobe")
+        config.cameras = {"camera": MagicMock()}
+        maintainer = RecordingMaintainer(config, MagicMock())
+        start = datetime.datetime(2026, 1, 1, tzinfo=datetime.UTC)
+        probe_result = {
+            "streams": [
+                {
+                    "codec_type": "video",
+                    "codec_name": "hevc",
+                    "width": 1920,
+                    "height": 1080,
+                }
+            ],
+            "format": {"duration": "8.25"},
+        }
+        process = MagicMock(returncode=0)
+        process.communicate = AsyncMock(
+            return_value=(json.dumps(probe_result).encode(), b"")
+        )
+
+        with (
+            patch("frigate.record.maintainer.WINDOWS", True),
+            patch(
+                "frigate.util.services.asyncio.create_subprocess_exec",
+                return_value=process,
+            ) as start_process,
+            patch("frigate.util.services.cv2.VideoCapture") as capture,
+        ):
+            await maintainer.validate_and_move_segment(
+                "camera", [], {"cache_path": "segment.mp4", "start_time": start}
+            )
+
+        start_process.assert_awaited_once()
+        capture.assert_not_called()
+        self.assertEqual(
+            maintainer.end_time_cache["segment.mp4"],
+            (start + datetime.timedelta(seconds=8.25), 8.25),
+        )
+
+    async def test_ffprobe_timeout_terminates_and_reaps_the_process(self):
+        process = MagicMock()
+        process.communicate = AsyncMock(side_effect=[TimeoutError, (b"", b"")])
+        ffmpeg = MagicMock(ffprobe_path="ffprobe")
+
+        with (
+            patch(
+                "frigate.util.services.asyncio.create_subprocess_exec",
+                return_value=process,
+            ),
+            patch("frigate.util.services.cv2.VideoCapture") as capture,
+        ):
+            result = await get_video_properties(
+                ffmpeg, "segment.mp4", get_duration=True, ffprobe_only=True
+            )
+
+        self.assertEqual(result, {"has_valid_video": False, "duration": -1})
+        process.kill.assert_called_once_with()
+        self.assertEqual(process.communicate.await_count, 2)
+        capture.assert_not_called()
+
+    async def test_windows_checks_segment_sharing_without_scanning_process_handles(self):
+        config = MagicMock(spec=FrigateConfig)
+        config.cameras = {"camera": MagicMock()}
+        maintainer = RecordingMaintainer(config, MagicMock())
+
+        with tempfile.TemporaryDirectory() as directory:
+            segment = Path(directory) / "camera@20261208185047+0000.mp4"
+            segment.touch()
+            with (
+                patch("frigate.record.maintainer.WINDOWS", True),
+                patch("frigate.record.maintainer.CACHE_DIR", directory),
+                patch("frigate.record.maintainer.psutil.process_iter") as process_iter,
+                patch(
+                    "frigate.record.maintainer.is_segment_being_written",
+                    return_value=True,
+                ) as is_being_written,
+                patch.object(maintainer, "validate_and_move_segment") as move_segment,
+            ):
+                await maintainer.move_files()
+
+            process_iter.assert_not_called()
+            is_being_written.assert_called_once_with(str(segment))
+            move_segment.assert_not_called()
+
+    async def test_segment_waits_for_first_processed_frame(self):
+        config = MagicMock(spec=FrigateConfig)
+        config.cameras = {"camera": MagicMock()}
+        maintainer = RecordingMaintainer(config, MagicMock())
+        start = datetime.datetime(2026, 1, 1, tzinfo=datetime.UTC)
+        path = "segment.mp4"
+        maintainer.end_time_cache[path] = (start + datetime.timedelta(seconds=10), 10)
+
+        segment = {"cache_path": path, "start_time": start}
+        result = await maintainer.validate_and_move_segment("camera", [], segment)
+
+        self.assertIsNone(result)
+
     async def test_move_files_survives_bad_filename(self):
         config = MagicMock(spec=FrigateConfig)
         config.cameras = {}

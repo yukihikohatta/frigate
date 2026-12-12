@@ -17,7 +17,7 @@ from frigate.config.camera.updater import (
 from frigate.const import REPLAY_CAMERA_PREFIX
 from frigate.models import Regions
 from frigate.util.builtin import empty_and_close_queue
-from frigate.util.image import SharedMemoryFrameManager, UntrackedSharedMemory
+from frigate.util.image import SharedMemoryFrameManager
 from frigate.util.object import get_camera_regions_grid
 from frigate.util.services import calculate_shm_requirements
 from frigate.video import CameraCapture, CameraTracker
@@ -44,6 +44,7 @@ class CameraMaintainer(threading.Thread):
         self.camera_metrics = camera_metrics
         self.ptz_metrics = ptz_metrics
         self.frame_manager = SharedMemoryFrameManager()
+        self.runtime_tensors = SharedMemoryFrameManager(raw_tensor=True)
         self.region_grids: dict[str, list[list[dict[str, int]]]] = {}
         self.update_subscriber = CameraConfigUpdateSubscriber(
             self.config,
@@ -106,6 +107,12 @@ class CameraMaintainer(threading.Thread):
 
         return int(shm_stats["shm_frame_count"])
 
+    def __retain_detector_buffers(self, name: str, size: int) -> None:
+        # Windows releases a named mapping when its last handle closes.
+        # Keep both raw tensors alive until the camera workers have stopped.
+        self.runtime_tensors.create(name, size)
+        self.runtime_tensors.create(f"out-{name}", 20 * 6 * 4)
+
     def __start_camera_processor(
         self, name: str, config: CameraConfig, runtime: bool = False
     ) -> None:
@@ -126,23 +133,13 @@ class CameraMaintainer(threading.Thread):
                 max(self.config.model.width, self.config.model.height),
             )
 
-            try:
-                largest_frame = max(
-                    [
-                        det.model.height * det.model.width * 3
-                        if det.model is not None
-                        else 320
-                        for det in self.config.detectors.values()
-                    ]
-                )
-                UntrackedSharedMemory(name=f"out-{name}", create=True, size=20 * 6 * 4)
-                UntrackedSharedMemory(
-                    name=name,
-                    create=True,
-                    size=largest_frame,
-                )
-            except FileExistsError:
-                pass
+            largest_frame = max(
+                det.model.height * det.model.width * 3
+                if det.model is not None
+                else 320
+                for det in self.config.detectors.values()
+            )
+            self.__retain_detector_buffers(name, largest_frame)
 
         camera_process = CameraTracker(
             config,
@@ -279,6 +276,8 @@ class CameraMaintainer(threading.Thread):
                         self.__unlink_camera_frame_slots(camera)
                         self.capture_processes.pop(camera, None)
                         self.camera_processes.pop(camera, None)
+                        self.runtime_tensors.close(camera)
+                        self.runtime_tensors.close(f"out-{camera}")
                         self.camera_stop_events.pop(camera, None)
                         self.region_grids.pop(camera, None)
                         self.camera_metrics.pop(camera, None)
@@ -326,3 +325,4 @@ class CameraMaintainer(threading.Thread):
 
         self.update_subscriber.stop()
         self.frame_manager.cleanup()
+        self.runtime_tensors.cleanup()

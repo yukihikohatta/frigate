@@ -2,6 +2,8 @@
 
 import datetime
 import logging
+import os
+import struct
 import subprocess as sp
 import threading
 from abc import ABC, abstractmethod
@@ -1021,8 +1023,8 @@ class UntrackedSharedMemory(_mpshm.SharedMemory):
     ) -> None:
         self._track = track
 
-        # if tracking, normal init will suffice
-        if track:
+        # Windows tracks mappings by open handle and never uses resource_tracker.
+        if track or os.name == "nt":
             return super().__init__(name=name, create=create, size=size)
 
         # lock so that other threads don't attempt to use the
@@ -1051,20 +1053,45 @@ class UntrackedSharedMemory(_mpshm.SharedMemory):
 
 
 class SharedMemoryFrameManager(FrameManager):
-    def __init__(self):
+    # A Windows attachment reports a page-rounded allocation size. Store the
+    # original pixel size so readers can identify stale or resized mappings.
+    frame_header = struct.Struct("<I") if os.name == "nt" else None
+
+    def __init__(self, *, raw_tensor: bool = False):
         self.shm_store: dict[str, UntrackedSharedMemory] = {}
+        self._raw_windows_mapping = raw_tensor and os.name == "nt"
+        if self._raw_windows_mapping:
+            self.frame_header = None
+
+    def _frame_size(self, shm: UntrackedSharedMemory) -> int:
+        if self.frame_header:
+            return self.frame_header.unpack_from(shm.buf)[0]
+        return shm.size
+
+    def _size_matches(self, shm: UntrackedSharedMemory, required: int) -> bool:
+        size = self._frame_size(shm)
+        if self._raw_windows_mapping:
+            # Detector input tensors are allocated as raw bytes, and an
+            # attached Windows mapping can include page padding.
+            return size >= required
+        return size == required
 
     def create(self, name: str, size) -> AnyStr:
+        offset = self.frame_header.size if self.frame_header else 0
         try:
             shm = UntrackedSharedMemory(
                 name=name,
                 create=True,
-                size=size,
+                size=offset + size,
             )
+            if self.frame_header:
+                self.frame_header.pack_into(shm.buf, 0, size)
         except FileExistsError:
             shm = UntrackedSharedMemory(name=name)
 
         self.shm_store[name] = shm
+        if self.frame_header:
+            return shm.buf[offset : offset + self._frame_size(shm)]
         return shm.buf
 
     def write(self, name: str) -> memoryview | None:
@@ -1074,6 +1101,9 @@ class SharedMemoryFrameManager(FrameManager):
             else:
                 shm = UntrackedSharedMemory(name=name)
                 self.shm_store[name] = shm
+            if self.frame_header:
+                offset = self.frame_header.size
+                return shm.buf[offset : offset + self._frame_size(shm)]
             return shm.buf
         except FileNotFoundError:
             logger.info(f"the file {name} not found")
@@ -1083,7 +1113,7 @@ class SharedMemoryFrameManager(FrameManager):
         try:
             required = int(np.prod(shape))
             shm = self.shm_store.get(name)
-            if shm is not None and shm.size != required:
+            if shm is not None and not self._size_matches(shm, required):
                 # stale cached ref from a same-name recreate — drop and reopen
                 try:
                     shm.close()
@@ -1093,7 +1123,7 @@ class SharedMemoryFrameManager(FrameManager):
                 shm = None
             if shm is None:
                 shm = UntrackedSharedMemory(name=name)
-                if shm.size != required:
+                if not self._size_matches(shm, required):
                     # mid-recreate: OS segment doesn't match shape yet; skip
                     try:
                         shm.close()
@@ -1101,7 +1131,8 @@ class SharedMemoryFrameManager(FrameManager):
                         pass
                     return None
                 self.shm_store[name] = shm
-            return np.ndarray(shape, dtype=np.uint8, buffer=shm.buf)
+            offset = self.frame_header.size if self.frame_header else 0
+            return np.ndarray(shape, dtype=np.uint8, buffer=shm.buf, offset=offset)
         except FileNotFoundError:
             return None
 
