@@ -178,6 +178,13 @@
     },
     "exitEdit": "Exit Editing"
   },
+  "cameraSize": {
+    "slider": "Camera size",
+    "auto": "Automatic size (fits the window)",
+    "autoShort": "Auto",
+    "perRow_one": "{{count}} camera per row",
+    "perRow_other": "{{count}} cameras per row"
+  },
   "noCameras": {
     "title": "No Cameras Configured",
     "description": "Get started by connecting a camera to Frigate.",

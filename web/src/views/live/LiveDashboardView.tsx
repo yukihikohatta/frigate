@@ -7,6 +7,7 @@ import BirdseyeLivePlayer from "@/components/player/BirdseyeLivePlayer";
 import LivePlayer from "@/components/player/LivePlayer";
 import { Button } from "@/components/ui/button";
 import { ScrollArea, ScrollBar } from "@/components/ui/scroll-area";
+import { Slider } from "@/components/ui/slider";
 import {
   Tooltip,
   TooltipContent,
@@ -38,7 +39,7 @@ import {
 import useSWR from "swr";
 import DraggableGridLayout from "./DraggableGridLayout";
 import { IoClose } from "react-icons/io5";
-import { LuLayoutDashboard } from "react-icons/lu";
+import { LuLayoutDashboard, LuZoomIn, LuZoomOut } from "react-icons/lu";
 import { cn } from "@/lib/utils";
 import {
   AudioState,
@@ -56,6 +57,18 @@ import { EmptyCard } from "@/components/card/EmptyCard";
 import { BsFillCameraVideoOffFill } from "react-icons/bs";
 import { AuthContext } from "@/context/auth-context";
 import { useIsAdmin } from "@/hooks/use-is-admin";
+
+const MIN_COLUMNS = 1;
+const MAX_COLUMNS = 6;
+// full class names, so Tailwind generates them
+const GRID_COLUMN_CLASSES: Record<number, string> = {
+  1: "grid-cols-1",
+  2: "grid-cols-2",
+  3: "grid-cols-3",
+  4: "grid-cols-4",
+  5: "grid-cols-5",
+  6: "grid-cols-6",
+};
 
 type LiveDashboardViewProps = {
   cameras: CameraConfig[];
@@ -82,6 +95,28 @@ export default function LiveDashboardView({
   const [mobileLayout, setMobileLayout] = useUserPersistence<"grid" | "list">(
     "live-layout",
     isDesktop ? "grid" : "list",
+  );
+
+  // cameras per row in the desktop grid, undefined fits them to the window
+  const [desktopColumns, setDesktopColumns] = useUserPersistence<
+    number | undefined
+  >("live-columns", undefined);
+  const columnCount =
+    isDesktop && desktopColumns
+      ? Math.min(Math.max(desktopColumns, MIN_COLUMNS), MAX_COLUMNS)
+      : undefined;
+  // wide cameras span two columns, which needs a grid of two or more
+  const multiColumn = columnCount ? columnCount > 1 : mobileLayout == "grid";
+  // the slider shows camera size, larger to the right, so it runs opposite
+  // to the column count; in automatic mode it shows the columns the
+  // responsive layout uses at this width
+  const sliderColumns =
+    columnCount ??
+    (window.innerWidth >= 1920 ? 4 : window.innerWidth >= 1280 ? 3 : 2);
+  const onSizeSlider = useCallback(
+    (values: number[]) =>
+      setDesktopColumns(MAX_COLUMNS + MIN_COLUMNS - values[0]),
+    [setDesktopColumns],
   );
 
   const [isEditMode, setIsEditMode] = useState<boolean>(false);
@@ -493,8 +528,10 @@ export default function LiveDashboardView({
               <div
                 className={cn(
                   "mt-2 grid grid-cols-1 gap-2 px-2 md:gap-4",
-                  mobileLayout == "grid" &&
-                    "grid-cols-2 xl:grid-cols-3 3xl:grid-cols-4",
+                  columnCount
+                    ? GRID_COLUMN_CLASSES[columnCount]
+                    : mobileLayout == "grid" &&
+                        "grid-cols-2 xl:grid-cols-3 3xl:grid-cols-4",
                   isMobile && "px-0",
                 )}
               >
@@ -504,7 +541,7 @@ export default function LiveDashboardView({
                       const aspectRatio =
                         birdseyeConfig.width / birdseyeConfig.height;
                       if (aspectRatio > 2) {
-                        return `${mobileLayout == "grid" && "col-span-2"} aspect-wide`;
+                        return `${multiColumn && "col-span-2"} aspect-wide`;
                       } else if (aspectRatio < 1) {
                         return `${mobileLayout == "grid" && "row-span-2 h-full"} aspect-tall`;
                       } else {
@@ -526,7 +563,7 @@ export default function LiveDashboardView({
                   const aspectRatio =
                     camera.detect.width / camera.detect.height;
                   if (aspectRatio > 2) {
-                    grow = `${mobileLayout == "grid" && "col-span-2"} aspect-wide`;
+                    grow = `${multiColumn && "col-span-2"} aspect-wide`;
                   } else if (aspectRatio < 1) {
                     grow = `${mobileLayout == "grid" && "row-span-2 h-full"} aspect-tall`;
                   } else {
@@ -636,6 +673,52 @@ export default function LiveDashboardView({
                     "z-50 flex flex-row gap-2",
                   )}
                 >
+                  <div className="flex flex-row items-center gap-1 rounded-lg bg-secondary px-1 text-secondary-foreground opacity-60 transition-all duration-300 hover:opacity-100">
+                    <LuZoomOut
+                      className="size-4 shrink-0 md:my-[6px]"
+                      aria-hidden
+                    />
+                    <Tooltip>
+                      <TooltipTrigger asChild>
+                        <div className="w-28">
+                          <Slider
+                            aria-label={t("cameraSize.slider")}
+                            min={MIN_COLUMNS}
+                            max={MAX_COLUMNS}
+                            step={1}
+                            value={[MAX_COLUMNS + MIN_COLUMNS - sliderColumns]}
+                            onValueChange={onSizeSlider}
+                          />
+                        </div>
+                      </TooltipTrigger>
+                      <TooltipContent>
+                        {columnCount
+                          ? t("cameraSize.perRow", { count: columnCount })
+                          : t("cameraSize.auto")}
+                      </TooltipContent>
+                    </Tooltip>
+                    <LuZoomIn
+                      className="size-4 shrink-0 md:my-[6px]"
+                      aria-hidden
+                    />
+                    <Tooltip>
+                      <TooltipTrigger asChild>
+                        <button
+                          type="button"
+                          aria-label={t("cameraSize.auto")}
+                          aria-pressed={!columnCount}
+                          className={cn(
+                            "rounded-md px-1.5 text-xs hover:bg-muted",
+                            !columnCount && "bg-selected text-white",
+                          )}
+                          onClick={() => setDesktopColumns(undefined)}
+                        >
+                          {t("cameraSize.autoShort")}
+                        </button>
+                      </TooltipTrigger>
+                      <TooltipContent>{t("cameraSize.auto")}</TooltipContent>
+                    </Tooltip>
+                  </div>
                   <Tooltip>
                     <TooltipTrigger asChild>
                       <div
