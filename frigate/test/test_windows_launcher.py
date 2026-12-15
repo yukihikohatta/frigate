@@ -1,5 +1,6 @@
 """Tests for the Windows launcher in windows/frigate_win."""
 
+import importlib.util
 import io
 import os
 import signal
@@ -8,9 +9,12 @@ import tempfile
 import threading
 import time
 import unittest
+from contextlib import redirect_stderr
+from types import ModuleType
+from typing import Any
 from unittest.mock import patch
 
-from frigate.const import IS_WINDOWS
+from frigate.const import INSTALL_DIR, IS_WINDOWS
 
 
 @unittest.skipUnless(IS_WINDOWS, "the Windows launcher only runs on Windows")
@@ -77,6 +81,91 @@ class TestLauncherConsole(unittest.TestCase):
 
         self.assertEqual(returncode, 3)
         self.assertEqual(output.getvalue().splitlines(), ["started", "stopping"])
+
+
+@unittest.skipUnless(IS_WINDOWS, "Frigate.exe only runs on Windows")
+class TestFrigateExe(unittest.TestCase):
+    """The script of Frigate.exe and FrigateConsole.exe, standalone/frigate_exe.py."""
+
+    def load(self) -> ModuleType:
+        path = os.path.join(INSTALL_DIR, "windows", "standalone", "frigate_exe.py")
+        spec = importlib.util.spec_from_file_location("frigate_exe", path)
+        assert spec is not None and spec.loader is not None
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        return module
+
+    def run_frigate_exe(self, own_console: bool, **main: object) -> tuple[int, bool]:
+        """Return the exit code of Frigate.exe and whether it waited for Enter."""
+        frigate_exe = self.load()
+
+        with (
+            patch("frigate_win.__main__.main", **main),
+            patch.object(
+                frigate_exe, "console_opened_for_this", return_value=own_console
+            ),
+            patch("builtins.input") as prompt,
+        ):
+            exit_code = frigate_exe.run()
+
+        return exit_code, prompt.called
+
+    def test_exit_code_of_frigate_win(self) -> None:
+        self.assertEqual(self.run_frigate_exe(True, return_value=0), (0, False))
+
+    def test_error_keeps_a_console_of_its_own_open(self) -> None:
+        self.assertEqual(self.run_frigate_exe(True, return_value=3), (3, True))
+
+    def test_error_in_the_console_of_a_shell_exits_at_once(self) -> None:
+        self.assertEqual(self.run_frigate_exe(False, return_value=3), (3, False))
+
+    def test_exception_is_printed(self) -> None:
+        output = io.StringIO()
+
+        with redirect_stderr(output):
+            result = self.run_frigate_exe(True, side_effect=RuntimeError("broken"))
+
+        self.assertEqual(result, (1, True))
+        self.assertIn("RuntimeError: broken", output.getvalue())
+
+    def run_windowless(self, argv: list[str], **main: object) -> tuple[int, Any]:
+        """Run Frigate.exe, which has no console, return the exit code and main."""
+        frigate_exe = self.load()
+
+        with (
+            patch("sys.argv", argv),
+            patch("frigate_win.__main__.main", **main) as frigate_win_main,
+            patch.object(frigate_exe, "windowless", return_value=True),
+            patch.object(frigate_exe, "show_error") as show_error,
+            patch("builtins.input") as prompt,
+        ):
+            exit_code = frigate_exe.run()
+
+        self.assertFalse(prompt.called)
+        self.errors = [call.args[0] for call in show_error.call_args_list]
+        return exit_code, frigate_win_main
+
+    def test_windowless_starts_the_icon(self) -> None:
+        exit_code, main = self.run_windowless(["Frigate.exe"], return_value=0)
+
+        self.assertEqual(exit_code, 0)
+        main.assert_called_once_with(["tray"])
+        self.assertEqual(self.errors, [])
+
+    def test_windowless_passes_commands_on(self) -> None:
+        exit_code, main = self.run_windowless(["Frigate.exe", "stop"], return_value=1)
+
+        self.assertEqual(exit_code, 1)
+        main.assert_called_once_with(["stop"])
+
+    def test_windowless_shows_exceptions_in_a_message_box(self) -> None:
+        exit_code, _ = self.run_windowless(
+            ["Frigate.exe"], side_effect=RuntimeError("broken")
+        )
+
+        self.assertEqual(exit_code, 1)
+        self.assertEqual(len(self.errors), 1)
+        self.assertIn("RuntimeError: broken", self.errors[0])
 
 
 if __name__ == "__main__":

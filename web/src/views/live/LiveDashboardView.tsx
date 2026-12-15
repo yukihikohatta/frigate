@@ -26,6 +26,7 @@ import {
   useCallback,
   useContext,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -60,6 +61,8 @@ import { useIsAdmin } from "@/hooks/use-is-admin";
 
 const MIN_COLUMNS = 1;
 const MAX_COLUMNS = 6;
+// the narrowest a camera gets when the grid shrinks to fit the window
+const MIN_FITTED_COLUMN_WIDTH = 120;
 // full class names, so Tailwind generates them
 const GRID_COLUMN_CLASSES: Record<number, string> = {
   1: "grid-cols-1",
@@ -205,7 +208,8 @@ export default function LiveDashboardView({
 
   // camera live views
 
-  const [{ height: containerHeight }] = useResizeObserver(containerRef);
+  const [{ width: containerWidth, height: containerHeight }] =
+    useResizeObserver(containerRef);
 
   const hasScrollbar = useMemo(() => {
     if (containerHeight && containerRef.current) {
@@ -431,6 +435,88 @@ export default function LiveDashboardView({
     onSaveMuting(true);
   };
 
+  // with a set number of cameras per row, the grid narrows until every row
+  // fits in the window, so that no camera is cut off at the bottom
+  const gridRef = useRef<HTMLDivElement>(null);
+  const [fittedGridWidth, setFittedGridWidth] = useState<number>();
+
+  useLayoutEffect(() => {
+    const container = containerRef.current;
+    const grid = gridRef.current;
+
+    if (!columnCount || !container || !grid) {
+      setFittedGridWidth(undefined);
+      return;
+    }
+
+    // a row is as high as a 16:9 camera, a wide camera takes two columns of
+    // it and a tall camera two rows
+    const aspectRatios = cameras.map(
+      (camera) => camera.detect.width / camera.detect.height,
+    );
+
+    if (includeBirdseye && birdseyeConfig?.enabled) {
+      aspectRatios.push(birdseyeConfig.width / birdseyeConfig.height);
+    }
+
+    const cells = aspectRatios.reduce((total, aspectRatio) => {
+      if (aspectRatio > 2) {
+        return total + (multiColumn ? 2 : 1);
+      } else if (aspectRatio < 1) {
+        return total + 2;
+      }
+
+      return total + 1;
+    }, 0);
+    const rows = Math.max(1, Math.ceil(cells / columnCount));
+
+    const containerStyle = getComputedStyle(container);
+    const gridStyle = getComputedStyle(grid);
+    const columnGap = parseFloat(gridStyle.columnGap) || 0;
+    const rowGap = parseFloat(gridStyle.rowGap) || 0;
+    const gridPadding =
+      parseFloat(gridStyle.paddingLeft) + parseFloat(gridStyle.paddingRight);
+    const gridTop =
+      grid.getBoundingClientRect().top -
+      container.getBoundingClientRect().top +
+      container.scrollTop;
+    const availableHeight =
+      container.clientHeight -
+      gridTop -
+      parseFloat(containerStyle.paddingBottom);
+    const availableWidth =
+      container.clientWidth -
+      parseFloat(containerStyle.paddingLeft) -
+      parseFloat(containerStyle.paddingRight) -
+      gridPadding;
+
+    const widestColumn =
+      (availableWidth - columnGap * (columnCount - 1)) / columnCount;
+    const tallestColumn =
+      (((availableHeight - rowGap * (rows - 1)) / rows) * 16) / 9;
+
+    if (tallestColumn >= widestColumn) {
+      setFittedGridWidth(undefined);
+      return;
+    }
+
+    const column = Math.max(tallestColumn, MIN_FITTED_COLUMN_WIDTH);
+    setFittedGridWidth(
+      Math.floor(column * columnCount + columnGap * (columnCount - 1)) +
+        gridPadding,
+    );
+  }, [
+    birdseyeConfig,
+    cameras,
+    columnCount,
+    containerHeight,
+    containerWidth,
+    events,
+    fullscreen,
+    includeBirdseye,
+    multiColumn,
+  ]);
+
   return (
     <div
       className="scrollbar-container size-full select-none overflow-y-auto px-1 pt-2 md:p-2"
@@ -526,14 +612,18 @@ export default function LiveDashboardView({
           {!cameraGroup || cameraGroup == "default" || isMobileOnly ? (
             <>
               <div
+                ref={gridRef}
                 className={cn(
-                  "mt-2 grid grid-cols-1 gap-2 px-2 md:gap-4",
+                  "mx-auto mt-2 grid grid-cols-1 gap-2 px-2 md:gap-4",
                   columnCount
                     ? GRID_COLUMN_CLASSES[columnCount]
                     : mobileLayout == "grid" &&
                         "grid-cols-2 xl:grid-cols-3 3xl:grid-cols-4",
                   isMobile && "px-0",
                 )}
+                style={
+                  fittedGridWidth ? { maxWidth: fittedGridWidth } : undefined
+                }
               >
                 {includeBirdseye && birdseyeConfig?.enabled && (
                   <div

@@ -1,6 +1,8 @@
 """Command line of the Windows runtime.
 
 python -m frigate_win            start Frigate, go2rtc and the gateway
+pythonw -m frigate_win tray      the same in the background, with an icon next
+                                 to the clock
 python -m frigate_win stop       stop a running Frigate
 python -m frigate_win gateway    run only the gateway
 """
@@ -9,7 +11,7 @@ import argparse
 import sys
 
 
-def main() -> int:
+def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         prog="frigate_win", description="Runs Frigate on Windows."
     )
@@ -19,6 +21,10 @@ def main() -> int:
     )
     # how console_main starts the launcher
     run.add_argument("--stop-on-stdin-eof", action="store_true", help=argparse.SUPPRESS)
+    commands.add_parser(
+        "tray",
+        help="start Frigate in the background, with an icon next to the clock",
+    )
     stop = commands.add_parser("stop", help="stop a running Frigate")
     stop.add_argument(
         "--wait",
@@ -32,13 +38,18 @@ def main() -> int:
         "--stop-on-stdin-eof", action="store_true", help=argparse.SUPPRESS
     )
     commands.add_parser("go2rtc-config", help="write the go2rtc config file")
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
 
     if args.command == "gateway":
         from frigate_win.gateway import main as gateway_main
 
         gateway_main(args.stop_on_stdin_eof)
         return 0
+
+    if args.command == "tray":
+        from frigate_win.tray import main as tray_main
+
+        return tray_main()
 
     if args.command == "stop":
         from frigate_win.launcher import stop_main

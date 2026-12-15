@@ -6,7 +6,7 @@ from Frigate's API at /vod/front/start/1700000000/end/1700003600, listing the
 recording files, where to start in each and how long to play each, in the
 format of nginx-vod-module's mapped mode. Every clip is served as one fMP4
 media segment, like nginx-vod-module does for the key frame durations Frigate
-sets.
+sets. Clips whose audio is missing or broken get silence in its place.
 """
 
 import asyncio
@@ -109,6 +109,11 @@ def _time_origin(movie: mp4.Movie) -> float:
 
     first = min(video.pts(i) for i in range(min(16, video.sample_count)))
     return first / video.timescale
+
+
+def _seconds(fragment: mp4.Fragment, track: mp4.Track) -> float:
+    """How long the samples of a fragment for a track last."""
+    return sum(fragment.durations) / track.timescale
 
 
 def _track_suffix(movie: mp4.Movie) -> str:
@@ -335,12 +340,29 @@ class VodServer:
                     fragments.append(selected[0])
                     start = selected[1]
 
-            if movie.audio is not None and init_movie.audio is not None:
-                selected = mp4.select_fragment(
-                    movie.audio, init_movie.audio, start, duration, base
-                )
-                if selected is not None:
-                    fragments.append(selected[0])
+            if init_movie.audio is not None:
+                audio = None
+
+                if movie.audio is not None:
+                    selected = mp4.select_fragment(
+                        movie.audio, init_movie.audio, start, duration, base
+                    )
+                    if selected is not None:
+                        audio = selected[0]
+
+                if audio is None or _seconds(audio, init_movie.audio) < duration / 2:
+                    # browsers play only the time that every track of a
+                    # segment covers, so without audio for most of the clip,
+                    # as when a camera's audio clock jumped, the video would
+                    # not play either
+                    silence = mp4.silent_fragment(init_movie.audio, base, duration)
+
+                    if silence is not None:
+                        logger.debug("Serving silence for the audio of %s", clip.path)
+                        audio = silence
+
+                if audio is not None:
+                    fragments.append(audio)
 
             if not fragments:
                 raise VodError(404, f"no media in {clip.path}")

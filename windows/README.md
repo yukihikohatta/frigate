@@ -11,6 +11,10 @@ This directory runs Frigate natively on Windows, without Docker or WSL.
 - `requirements-windows.txt` and `requirements-windows-nodeps.txt` are the
   Python requirements. The first file lists how they differ from the Docker
   image.
+- `build_standalone.ps1` builds a folder with `Frigate.exe` that runs Frigate
+  on computers without Python or a checkout (see
+  [Standalone folder](#standalone-folder)). `standalone` has the script in
+  `Frigate.exe` and `FrigateConsole.exe`, and the README of that folder.
 
 This port is not supported by the Frigate project. Please do not report
 problems with it to the Frigate maintainers.
@@ -91,6 +95,18 @@ takes a few seconds. The console only shows the output of Frigate, which runs
 without a window of its own, so after the console window is closed Frigate
 still stops this way in the background. Until it has, starting it again fails
 with "Frigate is already running or still stopping".
+
+To run Frigate in the background instead, without a console, start it with
+`pythonw.exe`:
+
+```powershell
+.venv\Scripts\pythonw.exe -m frigate_win tray
+```
+
+It shows a camera icon next to the clock. Clicking the icon opens the web UI,
+and its menu also opens the log and stops Frigate. Running the command again
+while Frigate runs opens the web UI. When Windows signs out, restarts or shuts
+down, the icon asks Frigate to stop and waits up to 30 seconds for it.
 
 Restarting from the UI works as in Docker: Frigate exits and the launcher
 starts it again. The launcher also restarts Frigate when it crashes, and
@@ -217,8 +233,9 @@ Register-ScheduledTask -TaskName "Frigate" -Action $action -Trigger $trigger -Se
 
 Stop it with `.venv\Scripts\python.exe -m frigate_win stop` from an elevated
 prompt, which waits until Frigate has stopped. `Stop-ScheduledTask` may end the
-processes before Frigate finishes the recordings it is writing. The files the task creates belong to SYSTEM, so
-to run Frigate by hand afterwards, use an elevated prompt.
+processes before Frigate finishes the recordings it is writing. The files the
+task creates belong to SYSTEM, so to run Frigate by hand afterwards, use an
+elevated prompt.
 
 To remove the task, stop Frigate and run
 `Unregister-ScheduledTask -TaskName "Frigate"`.
@@ -230,12 +247,71 @@ requirements and builds the web UI again when the commit changed. After
 changing web UI sources without committing them, run it with `-Force` or
 delete `web\dist`.
 
+## Standalone folder
+
+`build_standalone.ps1` turns the setup into a folder that runs Frigate on
+computers without Python, Git or a checkout, such as the computer that records
+the cameras. Run `setup.ps1` first, then:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File windows\build_standalone.ps1 -Zip
+```
+
+The script downloads nothing. It copies the Python that `.venv` was created
+with, the packages in `.venv`, Frigate, ffmpeg, go2rtc, the models and the web
+UI into `dist\Frigate`, compiles the Python files, and makes `Frigate.exe` and
+`FrigateConsole.exe` the way pip makes the commands it installs, from the
+script launchers that come with pip and a small script,
+`standalone\frigate_exe.py`. `-Zip` also
+packs the folder into `dist\Frigate-<version>-windows-x64.zip`, and
+`-Output <directory>` builds in another directory than `dist`. The folder takes
+about 3 GB, the zip file about 1 GB. Building again replaces the earlier build,
+so stop Frigate first if it runs from it.
+
+Copy or unzip the folder to a short path, such as `C:\Frigate`. Some files of
+the Python packages have long paths, and Windows limits paths to 260 characters
+unless long paths are enabled. Then double-click `Frigate.exe`, which runs
+`pythonw.exe -m frigate_win tray` with the Python in the folder: Frigate runs
+in the background with an icon next to the clock. `FrigateConsole.exe` runs
+`python -m frigate_win` and passes its arguments on, so [Running](#running)
+applies with `C:\Frigate\FrigateConsole.exe` in place of
+`.venv\Scripts\python.exe -m frigate_win`, for example
+`C:\Frigate\FrigateConsole.exe stop`. When Frigate exits with an error, the
+console window of `FrigateConsole.exe` stays open until Enter is pressed, and
+`Frigate.exe` shows the error in a message box. Frigate keeps its data in
+`C:\ProgramData\Frigate` (see [Where files are](#where-files-are)), so to
+update, stop Frigate and replace the folder.
+
+For the scheduled task in
+[Starting Frigate with Windows](#starting-frigate-with-windows), create the
+action like this:
+
+```powershell
+$action = New-ScheduledTaskAction -Execute "C:\Frigate\python\pythonw.exe" -Argument "-m frigate_win" -WorkingDirectory "C:\Frigate\app"
+```
+
+The first time Frigate starts, Windows Firewall asks whether to allow
+`python.exe` and `go2rtc.exe`, and allowing them on private networks opens
+their ports. Frigate started by a scheduled task cannot ask, so add the rules
+that `setup.ps1 -AddFirewallRules` adds from an elevated PowerShell:
+
+```powershell
+New-NetFirewallRule -DisplayName "Frigate (TCP)" -Direction Inbound -Action Allow -Protocol TCP -LocalPort 8971,8554,8555 -Profile Private
+New-NetFirewallRule -DisplayName "Frigate (UDP)" -Direction Inbound -Action Allow -Protocol UDP -LocalPort 8555 -Profile Private
+```
+
+Frigate's [TRADEMARK.md](../TRADEMARK.md) does not allow distributing a
+modified version of Frigate under its name or with its logo, so the folder is
+meant for your own computers.
+
 ## Limitations
 
 - The System page shows no network bandwidth per camera. GPU usage comes from
   the Windows GPU performance counters, like in Task Manager, except for
   cameras with an NVIDIA preset, where it comes from NVML, which is untested on
   Windows.
-- When Windows shuts down, Frigate is ended without finishing the recording
-  segments it is writing. Stop it first with `frigate_win stop`.
+- When Windows shuts down, Frigate may be ended without finishing the
+  recording segments it is writing. The icon of `frigate_win tray` asks
+  Frigate to stop first and waits up to 30 seconds, but Windows may end the
+  services sooner. Stop Frigate first with `frigate_win stop` when you can.
 - Only one Frigate can run on a computer at a time.

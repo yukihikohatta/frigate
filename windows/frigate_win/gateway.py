@@ -10,6 +10,7 @@ port and the authenticated, optionally TLS, external port.
 import asyncio
 import gzip
 import html
+import io
 import json
 import logging
 import os
@@ -22,7 +23,7 @@ import sys
 import threading
 import time
 from collections import OrderedDict
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from dataclasses import dataclass, field
 from email.utils import formatdate
 from http import HTTPStatus
@@ -30,7 +31,7 @@ from urllib.parse import quote, unquote
 
 import aiohttp
 from aiohttp import web
-from aiohttp.abc import AbstractAccessLogger
+from aiohttp.abc import AbstractAccessLogger, AbstractStreamWriter
 from multidict import CIMultiDict
 
 from frigate.const import BASE_DIR
@@ -176,7 +177,7 @@ WEB_PREFIXES = ("/assets/", "/fonts/", "/locales/")
 
 
 def longest_prefix(path: str, prefixes: tuple[str, ...]) -> str | None:
-    best = None
+    best: str | None = None
 
     for prefix in prefixes:
         if path.startswith(prefix) and (best is None or len(prefix) > len(best)):
@@ -479,7 +480,12 @@ class SharedFileResponse(web.StreamResponse):
     still delete the file while a client downloads it"""
 
     def __init__(
-        self, file, start: int, end: int, status: int, headers: dict[str, str]
+        self,
+        file: io.BufferedReader,
+        start: int,
+        end: int,
+        status: int,
+        headers: dict[str, str],
     ) -> None:
         super().__init__(status=status, headers=headers)
         self._file = file
@@ -493,7 +499,7 @@ class SharedFileResponse(web.StreamResponse):
         if file is not None:
             file.close()
 
-    async def prepare(self, request: web.BaseRequest):
+    async def prepare(self, request: web.BaseRequest) -> AbstractStreamWriter | None:
         if self.prepared:
             return await super().prepare(request)
 
@@ -504,7 +510,7 @@ class SharedFileResponse(web.StreamResponse):
             writer = await super().prepare(request)
             length = self.content_length or 0
 
-            if request.method == "HEAD" or length == 0:
+            if writer is None or request.method == "HEAD" or length == 0:
                 return writer
 
             chunk = await asyncio.to_thread(
@@ -535,9 +541,13 @@ class SharedFileResponse(web.StreamResponse):
                 ctx.body_bytes = sent
 
 
-def _read_at(file, offset: int, size: int) -> bytes:
+def _read_at(file: io.BufferedReader, offset: int, size: int) -> bytes:
     file.seek(offset)
     return file.read(size)
+
+
+# either end of a proxied websocket
+WebSocketEnd = web.WebSocketResponse | aiohttp.ClientWebSocketResponse
 
 
 class Gateway:
@@ -573,8 +583,10 @@ class Gateway:
             app = web.Application(client_max_size=MAX_BODY_SIZE)
             app["listener"] = listener
             app.router.add_route("*", "/{tail:.*}", self.handle)
-            app.on_response_prepare.append(self._on_response_prepare)
-            app.on_shutdown.append(self._close_websockets)
+            # aiosignal types the signals with a TypeVarTuple that has a
+            # default, which mypy 1.6 does not understand
+            app.on_response_prepare.append(self._on_response_prepare)  # type: ignore[arg-type]
+            app.on_shutdown.append(self._close_websockets)  # type: ignore[arg-type]
             runner = web.AppRunner(
                 app,
                 access_log_class=AccessLogger,
@@ -600,7 +612,7 @@ class Gateway:
 
         if self.ssl_context is not None:
             self._cert_mtime = tls.certificate_mtime(self.settings.cert_dir)
-            self._tasks.append(asyncio.create_task(self._certsync()))
+            self._tasks.append(asyncio.create_task(self._certsync(self.ssl_context)))
 
     async def stop(self) -> None:
         for task in self._tasks:
@@ -612,6 +624,14 @@ class Gateway:
         if self.session is not None:
             await self.session.close()
 
+    @property
+    def _client(self) -> aiohttp.ClientSession:
+        """The session for the requests to the upstreams, which start() creates."""
+        if self.session is None:
+            raise RuntimeError("The gateway has not started")
+
+        return self.session
+
     async def _close_websockets(self, app: web.Application) -> None:
         """Tell websocket clients the server is going away.
 
@@ -622,7 +642,7 @@ class Gateway:
                 code=aiohttp.WSCloseCode.GOING_AWAY, message=b"Server shutdown"
             )
 
-    async def _certsync(self) -> None:
+    async def _certsync(self, ssl_context: ssl.SSLContext) -> None:
         """Reload the certificate when it changes, like the certsync service."""
         while True:
             await asyncio.sleep(CERT_CHECK_SECONDS)
@@ -634,7 +654,7 @@ class Gateway:
             cert_path, key_path = tls.certificate_paths(self.settings.cert_dir)
 
             try:
-                self.ssl_context.load_cert_chain(cert_path, key_path)
+                ssl_context.load_cert_chain(cert_path, key_path)
             except (OSError, ssl.SSLError) as e:
                 log_error(f"unable to load the TLS certificate {cert_path}: {e}")
                 continue
@@ -817,13 +837,13 @@ class Gateway:
             headers["X-Go2rtc-Stream-Proxy"] = "1"
 
         for name in ("Authorization", "Cookie", *TRUSTED_PROXY_HEADERS):
-            values = request.headers.getall(name, [])
+            values: list[str] = request.headers.getall(name, [])
 
             if values:
                 headers[name] = ("; " if name == "Cookie" else ", ").join(values)
 
         try:
-            async with self.session.get(
+            async with self._client.get(
                 f"{API_UPSTREAM}/auth",
                 headers=headers,
                 timeout=aiohttp.ClientTimeout(
@@ -866,7 +886,7 @@ class Gateway:
             token.strip().lower()
             for token in request.headers.get("Connection", "").split(",")
         }
-        headers = CIMultiDict()
+        headers: CIMultiDict[str] = CIMultiDict()
 
         for name, value in request.headers.items():
             lower = name.lower()
@@ -948,7 +968,7 @@ class Gateway:
         response: web.StreamResponse | None = None
 
         try:
-            async with self.session.request(
+            async with self._client.request(
                 request.method,
                 url,
                 headers=headers,
@@ -970,7 +990,8 @@ class Gateway:
                 ]
 
                 if (
-                    ttl > 0
+                    cache_key is not None
+                    and ttl > 0
                     and (upstream.content_length or 0) <= ApiCache.MAX_ENTRY_BYTES
                 ):
                     content, complete = await _read_limited(
@@ -1098,7 +1119,7 @@ class Gateway:
         started = time.monotonic()
 
         try:
-            upstream = await self.session.ws_connect(
+            upstream = await self._client.ws_connect(
                 url,
                 headers=headers,
                 protocols=protocols,
@@ -1137,7 +1158,7 @@ class Gateway:
 
         self._websockets.add(client)
 
-        async def pump(source, target) -> None:
+        async def pump(source: WebSocketEnd, target: WebSocketEnd) -> None:
             async for message in source:
                 if message.type == aiohttp.WSMsgType.TEXT:
                     await target.send_str(message.data)
@@ -1160,17 +1181,29 @@ class Gateway:
         finally:
             self._websockets.discard(client)
 
-            for task in tasks:
-                task.cancel()
+            # Closing an end also ends the pump that reads from it, and closing
+            # the upstream end waits for the closing frame of the server. A
+            # pump cancelled while it waits for the upstream marks it aborted:
+            # aiohttp would then drop the connection at once, Frigate would log
+            # an error for the closing frame it cannot send, and the client
+            # would get the code 1006, which must not be sent.
+            ends: tuple[tuple[WebSocketEnd, WebSocketEnd], ...] = (
+                (upstream, client),
+                (client, upstream),
+            )
 
-            await asyncio.gather(*tasks, return_exceptions=True)
+            try:
+                for source, target in ends:
+                    if not target.closed:
+                        try:
+                            await target.close(code=source.close_code or 1000)
+                        except Exception:
+                            pass
+            finally:
+                for task in tasks:
+                    task.cancel()
 
-            for source, target in ((upstream, client), (client, upstream)):
-                if not target.closed:
-                    try:
-                        await target.close(code=source.close_code or 1000)
-                    except Exception:
-                        pass
+                await asyncio.gather(*tasks, return_exceptions=True)
 
         return client
 
@@ -1330,7 +1363,7 @@ class Gateway:
     async def _fetch_mapping(
         self, api_path: str, headers: dict[str, str]
     ) -> tuple[int, bytes]:
-        async with self.session.get(
+        async with self._client.get(
             API_UPSTREAM + api_path,
             headers=headers,
             skip_auto_headers=("User-Agent", "Accept-Encoding"),
@@ -1414,7 +1447,7 @@ class Gateway:
                     },
                 )
 
-            response = await asyncio.to_thread(
+            response: web.StreamResponse = await asyncio.to_thread(
                 _autoindex, file_path, ctx.path, prefix == "/clips/"
             )
         else:
@@ -1435,7 +1468,7 @@ class Gateway:
         self,
         request: web.Request,
         file_path: str | None,
-        content_type,
+        content_type: Callable[[str], str],
     ) -> web.StreamResponse:
         """Serve a file with conditional and range requests, like nginx.
 
@@ -1513,7 +1546,7 @@ class Gateway:
 
     # web UI
 
-    def _web_file(self, path: str, location: str) -> tuple[str, str] | None:
+    def _web_file(self, path: str, location: str) -> tuple[str, str]:
         """try_files $uri $uri.html $uri/ /index.html"""
         web_dir = self.settings.web_dir
         candidate = safe_join(web_dir, path)
@@ -1571,7 +1604,9 @@ class Gateway:
             except OSError:
                 return error_page(404)
 
-            response = self._bytes_response(request, body, content_type)
+            response: web.StreamResponse = self._bytes_response(
+                request, body, content_type
+            )
         else:
             response = await self._serve_static(
                 request, file_path, lambda _: content_type
@@ -1807,7 +1842,7 @@ async def serve(stop_on_stdin_eof: bool) -> None:
     loop = asyncio.get_running_loop()
     stop = asyncio.Event()
 
-    def request_stop(*_) -> None:
+    def request_stop(*_: object) -> None:
         loop.call_soon_threadsafe(stop.set)
 
     signal.signal(signal.SIGINT, request_stop)

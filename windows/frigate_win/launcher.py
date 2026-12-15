@@ -8,7 +8,8 @@ Frigate halts the container.
 
 The launcher and the services run in a console without a window. The console
 Frigate is started from only shows their output, so closing it stops Frigate
-gracefully instead of ending every process in it, see console_main.
+gracefully instead of ending every process in it, see console_main. Frigate.exe
+shows an icon next to the clock instead of a console, see tray.py.
 """
 
 import ctypes
@@ -131,7 +132,7 @@ class Service:
         self.process: sp.Popen | None = None
         self.started = 0.0
         self.returncode: int | None = None
-        self._job = None
+        self._job: pywintypes.HANDLEType | None = None
         self._reader: threading.Thread | None = None
 
     def start(self, args: list[str], env: dict[str, str], cwd: str) -> bool:
@@ -151,13 +152,16 @@ class Service:
             self.log.write(f"[ERROR] Unable to start {self.name}: {e}")
             return False
 
+        # subprocess keeps the process handle in a private attribute on Windows
+        handle = int(process._handle)  # type: ignore[attr-defined]
+
         try:
             self._job = create_kill_on_close_job()
-            win32job.AssignProcessToJobObject(self._job, int(process._handle))
+            win32job.AssignProcessToJobObject(self._job, handle)
         except pywintypes.error as e:
             self.log.write(f"[WARNING] Unable to put {self.name} in a job object: {e}")
 
-        _ntdll.NtResumeProcess(int(process._handle))
+        _ntdll.NtResumeProcess(handle)
         self.process = process
         self.returncode = None
         self.started = time.monotonic()
@@ -171,6 +175,9 @@ class Service:
         return True
 
     def _read_output(self, process: sp.Popen) -> None:
+        # started with stdout=PIPE
+        assert process.stdout is not None
+
         for line in iter(process.stdout.readline, b""):
             self.log.write(line.decode("utf-8", errors="replace"))
 
@@ -197,6 +204,9 @@ class Service:
 
         if process.poll() is None:
             if self.stop_with_stdin:
+                # started with stdin=PIPE
+                assert process.stdin is not None
+
                 try:
                     process.stdin.close()
                 except OSError:
@@ -281,7 +291,7 @@ class Launcher:
         env["PYTHONPATH"] = os.pathsep.join(paths)
         return env
 
-    def request_stop(self, *_) -> None:
+    def request_stop(self, *_: object) -> None:
         self.stop_event.set()
 
     def run(self) -> int:
@@ -499,7 +509,7 @@ class Launcher:
                     self.go2rtc_unhealthy.set()
 
 
-def _security_attributes():
+def _security_attributes() -> pywintypes.SECURITY_ATTRIBUTESType:
     """Full access for SYSTEM, administrators and the user running the launcher."""
     user = win32security.GetTokenInformation(
         win32security.OpenProcessToken(
@@ -515,7 +525,7 @@ def _security_attributes():
     return attributes
 
 
-def _single_instance():
+def _single_instance() -> tuple[pywintypes.HANDLEType, pywintypes.HANDLEType] | None:
     """Hold a named mutex so only one launcher runs.
 
     Returns the mutex and the stop event in the same namespace, or None when a
@@ -551,7 +561,7 @@ def _single_instance():
     return None
 
 
-def _wait_for_stop_event(stop, launcher: "Launcher") -> None:
+def _wait_for_stop_event(stop: pywintypes.HANDLEType, launcher: "Launcher") -> None:
     while not launcher.stop_event.is_set():
         if win32event.WaitForSingleObject(stop, 1000) == win32event.WAIT_OBJECT_0:
             launcher.logs["frigate"].write("[INFO] Stop requested")
@@ -559,7 +569,8 @@ def _wait_for_stop_event(stop, launcher: "Launcher") -> None:
             return
 
 
-def _launcher_running() -> bool:
+def launcher_running() -> bool:
+    """Whether a launcher runs, or is still stopping."""
     for namespace in NAMESPACES:
         try:
             win32event.OpenMutex(SYNCHRONIZE, False, namespace + INSTANCE_MUTEX).Close()
@@ -599,7 +610,7 @@ def stop_main(wait_seconds: int) -> int:
     print("Stopping Frigate...", flush=True)
     deadline = time.monotonic() + wait_seconds
 
-    while _launcher_running():
+    while launcher_running():
         if time.monotonic() > deadline:
             print("Frigate is still stopping", file=sys.stderr)
             return 1
@@ -646,10 +657,8 @@ def main(stop_on_stdin_eof: bool = False) -> int:
         call_when_stdin_closes(stdin_closed)
 
     if echo:
-        settings = read_gateway_settings()
-        scheme = "https" if settings.tls_enabled else "http"
         print(
-            f"Starting Frigate. The web UI will be at {scheme}://localhost:{settings.external_port}, "
+            f"Starting Frigate. The web UI will be at {read_gateway_settings().web_ui_url}, "
             "press Ctrl+C or close this window to stop.",
             flush=True,
         )
@@ -662,13 +671,14 @@ def main(stop_on_stdin_eof: bool = False) -> int:
 
 
 def _queue_lines(stream: IO[bytes], lines: "queue.Queue[bytes | None]") -> None:
-    for line in iter(stream.readline, b""):
-        try:
-            lines.put_nowait(line)
-        except queue.Full:
-            # the console blocks writing while text is selected in it, which
-            # must not hold up the launcher, the log files have every line
-            pass
+    with stream:
+        for line in iter(stream.readline, b""):
+            try:
+                lines.put_nowait(line)
+            except queue.Full:
+                # the console blocks writing while text is selected in it, which
+                # must not hold up the launcher, the log files have every line
+                pass
 
     lines.put(None)
 
@@ -680,6 +690,34 @@ def _print_lines(lines: "queue.Queue[bytes | None]") -> None:
             sys.stdout.flush()
         except (OSError, ValueError):
             pass
+
+
+def launcher_command() -> list[str]:
+    """The command that runs a launcher which stops when its stdin closes."""
+    return [
+        python_executable(),
+        "-u",
+        "-m",
+        "frigate_win",
+        "run",
+        "--stop-on-stdin-eof",
+    ]
+
+
+def start_hidden(args: list[str], show_output: bool) -> "sp.Popen[bytes]":
+    """Start a launcher in a new console without a window.
+
+    The services share that console, so none of them opens a window. The stdin
+    of the launcher is a pipe, closing it stops the launcher.
+    """
+    return sp.Popen(
+        args,
+        env=dict(os.environ, PYTHONUTF8="1"),
+        stdin=sp.PIPE,
+        stdout=sp.PIPE if show_output else sp.DEVNULL,
+        stderr=sp.STDOUT if show_output else sp.DEVNULL,
+        creationflags=sp.CREATE_NO_WINDOW,
+    )
 
 
 def run_with_console(args: list[str]) -> int:
@@ -695,22 +733,19 @@ def run_with_console(args: list[str]) -> int:
         sys.stdout.reconfigure(errors="replace")
 
     try:
-        process = sp.Popen(
-            args,
-            env=dict(os.environ, PYTHONUTF8="1"),
-            stdin=sp.PIPE,
-            stdout=sp.PIPE if show_output else sp.DEVNULL,
-            stderr=sp.STDOUT if show_output else sp.DEVNULL,
-            creationflags=sp.CREATE_NO_WINDOW,
-        )
+        process = start_hidden(args, show_output)
     except OSError as e:
         if show_output:
             print(f"Unable to start Frigate: {e}", file=sys.stderr)
         return 1
 
-    def request_stop(*_) -> None:
+    # started with stdin=PIPE
+    stdin = process.stdin
+    assert stdin is not None
+
+    def request_stop(*_: object) -> None:
         try:
-            process.stdin.close()
+            stdin.close()
         except OSError:
             pass
 
@@ -749,6 +784,9 @@ def run_with_console(args: list[str]) -> int:
         for signum, handler in handlers.items():
             signal.signal(signum, handler)
 
+        # also when the launcher exited by itself
+        request_stop()
+
     for thread in threads:
         thread.join(5)
 
@@ -764,6 +802,4 @@ def console_main() -> int:
     process closes its stdin after Ctrl+C, and also when this process exits
     because its window was closed or it was ended.
     """
-    return run_with_console(
-        [python_executable(), "-u", "-m", "frigate_win", "run", "--stop-on-stdin-eof"]
-    )
+    return run_with_console(launcher_command())

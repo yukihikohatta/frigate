@@ -4,11 +4,13 @@ In the container nginx-vod-module serves recordings as HLS with fMP4
 segments. This module provides the parts of it Frigate uses: reading the
 sample tables of the MP4 files Frigate records, and writing fMP4 init and
 media segments from a time range of those samples. Samples are copied, never
-decoded or re-encoded.
+decoded or re-encoded. Audio that a recording lacks can be replaced with
+frames of silence.
 """
 
 import os
 import struct
+from collections.abc import Iterator
 from dataclasses import dataclass
 
 from frigate_win.files import open_shared
@@ -23,9 +25,46 @@ UNITY_MATRIX = struct.pack(">9I", 0x00010000, 0, 0, 0, 0x00010000, 0, 0, 0, 0x40
 # composition time offset
 TRUN_FLAGS = 0x000001 | 0x000100 | 0x000200 | 0x000400 | 0x000800
 
+# the MPEG-4 audio object type of AAC LC, and the sample rates of the sampling
+# frequency indexes of an AudioSpecificConfig (ISO/IEC 14496-3)
+AAC_LC = 2
+_AAC_SAMPLE_RATES = (
+    96000,
+    88200,
+    64000,
+    48000,
+    44100,
+    32000,
+    24000,
+    22050,
+    16000,
+    12000,
+    11025,
+    8000,
+    7350,
+)
+
+# a frame of silence in AAC LC for one and for two channels: a single channel
+# or channel pair element whose bands all use the zero codebook, then the end
+# element
+_AAC_SILENCE = {
+    1: bytes([0x00, 0xC8, 0x00, 0x80, 0x23, 0x80]),
+    2: bytes([0x21, 0x00, 0x49, 0x90, 0x02, 0x19, 0x00, 0x23, 0x80]),
+}
+
 
 class Mp4Error(Exception):
     pass
+
+
+@dataclass(frozen=True)
+class AacConfig:
+    """The parts of an AudioSpecificConfig needed to write silence."""
+
+    object_type: int
+    sample_rate: int
+    channels: int
+    frame_length: int  # samples in each frame
 
 
 @dataclass
@@ -44,6 +83,7 @@ class Track:
     sizes: list[int]
     offsets: list[int]
     sync: list[bool]
+    aac: AacConfig | None = None  # for AAC audio
 
     @property
     def sample_count(self) -> int:
@@ -77,7 +117,9 @@ class Movie:
         return [t for t in (self.video, self.audio) if t is not None]
 
 
-def _boxes(data: bytes, start: int = 0, end: int | None = None):
+def _boxes(
+    data: bytes, start: int = 0, end: int | None = None
+) -> Iterator[tuple[bytes, int, int, int]]:
     """Yield (type, box start, payload start, box end) for each child box."""
     end = len(data) if end is None else end
     pos = start
@@ -182,47 +224,106 @@ def _read_descriptor(data: bytes, pos: int) -> tuple[int, int, int]:
     return tag, pos, pos + length
 
 
+def _decoder_config(esds: bytes) -> int | None:
+    """Return where the DecoderConfigDescriptor of an esds box payload starts.
+
+    Raises IndexError when the descriptors are truncated.
+    """
+    tag, pos, _ = _read_descriptor(esds, 4)
+
+    if tag != 0x03:
+        return None
+
+    flags = esds[pos + 2]
+    pos += 3
+
+    if flags & 0x80:
+        pos += 2
+    if flags & 0x40:
+        pos += 1 + esds[pos]
+    if flags & 0x20:
+        pos += 2
+
+    tag, pos, _ = _read_descriptor(esds, pos)
+    return pos if tag == 0x04 else None
+
+
+def _decoder_specific_info(esds: bytes, config: int) -> bytes:
+    """Return the DecoderSpecificInfo after the DecoderConfigDescriptor at config.
+
+    For MPEG-4 audio this is the AudioSpecificConfig.
+    """
+    tag, pos, end = _read_descriptor(esds, config + 13)
+    return esds[pos:end] if tag == 0x05 else b""
+
+
 def _aac_codec(esds: bytes) -> str:
     """Return the codec string of an esds box payload."""
     try:
-        tag, pos, end = _read_descriptor(esds, 4)
+        config = _decoder_config(esds)
 
-        if tag != 0x03:
+        if config is None:
             return "mp4a.40.2"
 
-        flags = esds[pos + 2]
-        pos += 3
-
-        if flags & 0x80:
-            pos += 2
-        if flags & 0x40:
-            pos += 1 + esds[pos]
-        if flags & 0x20:
-            pos += 2
-
-        tag, pos, end = _read_descriptor(esds, pos)
-
-        if tag != 0x04:
-            return "mp4a.40.2"
-
-        object_type = esds[pos]
+        object_type = esds[config]
 
         if object_type != 0x40:
             return f"mp4a.{object_type:02x}"
 
-        tag, pos, end = _read_descriptor(esds, pos + 13)
+        info = _decoder_specific_info(esds, config)
 
-        if tag != 0x05 or end <= pos:
+        if not info:
             return "mp4a.40.2"
 
-        audio_object_type = esds[pos] >> 3
+        audio_object_type = info[0] >> 3
 
-        if audio_object_type == 31 and end > pos + 1:
-            audio_object_type = 32 + (((esds[pos] & 0x07) << 3) | (esds[pos + 1] >> 5))
+        if audio_object_type == 31 and len(info) > 1:
+            audio_object_type = 32 + (((info[0] & 0x07) << 3) | (info[1] >> 5))
 
         return f"mp4a.40.{audio_object_type}"
     except IndexError:
         return "mp4a.40.2"
+
+
+def _aac_config(esds: bytes) -> AacConfig | None:
+    """Return the AAC config of an esds box payload, None for other audio."""
+    try:
+        config = _decoder_config(esds)
+
+        if config is None or esds[config] != 0x40:
+            return None
+
+        info = _decoder_specific_info(esds, config)
+    except IndexError:
+        return None
+
+    value = int.from_bytes(info, "big")
+    remaining = len(info) * 8
+
+    def read(bits: int) -> int:
+        nonlocal remaining
+        remaining -= bits
+
+        if remaining < 0:
+            raise IndexError("truncated AudioSpecificConfig")
+
+        return (value >> remaining) & ((1 << bits) - 1)
+
+    try:
+        object_type = read(5)
+
+        if object_type == 31:
+            object_type = 32 + read(6)
+
+        index = read(4)
+        sample_rate = read(24) if index == 15 else _AAC_SAMPLE_RATES[index]
+        channels = read(4)
+        # the frameLengthFlag of the GASpecificConfig that follows for AAC LC
+        frame_length = 960 if object_type == AAC_LC and read(1) else 1024
+    except IndexError:
+        return None
+
+    return AacConfig(object_type, sample_rate, channels, frame_length)
 
 
 def _hevc_codec(fourcc: str, config: bytes) -> str:
@@ -248,8 +349,11 @@ def _hevc_codec(fourcc: str, config: bytes) -> str:
     return codec
 
 
-def _codec_string(stsd: bytes, kind: str) -> str:
-    """Return the codec string of the first sample entry of an stsd box."""
+def _sample_entry(stsd: bytes, kind: str) -> tuple[str, dict[bytes, bytes]]:
+    """Return the format of the first sample entry of an stsd box and its boxes.
+
+    The boxes are the payloads of the entry's child boxes by type.
+    """
     # stsd box header, version and flags, entry count
     entry_start = 16
     entry = next(_boxes(stsd, entry_start), None)
@@ -257,34 +361,36 @@ def _codec_string(stsd: bytes, kind: str) -> str:
     if entry is None:
         raise Mp4Error("empty stsd box")
 
-    fourcc_bytes, _, payload, entry_end = entry
-    fourcc = fourcc_bytes.decode("latin-1")
+    fourcc, _, payload, entry_end = entry
     # fields of a visual or an audio sample entry before its child boxes
-    children = payload + (78 if kind == "video" else 28)
+    children_start = payload + (78 if kind == "video" else 28)
+    children: dict[bytes, bytes] = {}
 
-    def child(name: bytes) -> bytes | None:
-        try:
-            for child_kind, _, child_payload, child_end in _boxes(
-                stsd, children, entry_end
-            ):
-                if child_kind == name:
-                    return stsd[child_payload:child_end]
-        except Mp4Error:
-            pass
-        return None
+    try:
+        for child, _, child_payload, child_end in _boxes(
+            stsd, children_start, entry_end
+        ):
+            children.setdefault(child, stsd[child_payload:child_end])
+    except Mp4Error:
+        pass
 
+    return fourcc.decode("latin-1"), children
+
+
+def _codec_string(fourcc: str, children: dict[bytes, bytes]) -> str:
+    """Return the codec string of a sample entry from its format and boxes."""
     if fourcc in ("avc1", "avc3"):
-        avcc = child(b"avcC")
+        avcc = children.get(b"avcC")
         if avcc and len(avcc) >= 4:
             return f"{fourcc}.{avcc[1]:02x}{avcc[2]:02x}{avcc[3]:02x}"
         return fourcc
 
     if fourcc in ("hvc1", "hev1"):
-        hvcc = child(b"hvcC")
+        hvcc = children.get(b"hvcC")
         return _hevc_codec(fourcc, hvcc) if hvcc else fourcc
 
     if fourcc == "mp4a":
-        esds = child(b"esds")
+        esds = children.get(b"esds")
         return _aac_codec(esds) if esds else "mp4a.40.2"
 
     return {"Opus": "opus", "fLaC": "flac", "mp4v": "mp4v.20"}.get(fourcc, fourcc)
@@ -315,6 +421,9 @@ def _parse_trak(data: bytes, start: int, end: int) -> Track | None:
     _, stbl, stbl_end = _find(data, mdia, mdia_end, b"minf", b"stbl")
     stsd_start, _, stsd_end = _find(data, stbl, stbl_end, b"stsd")
     stsd = data[stsd_start:stsd_end]
+    fourcc, children = _sample_entry(stsd, kind)
+    esds = children.get(b"esds")
+    aac = _aac_config(esds) if kind == "audio" and fourcc == "mp4a" and esds else None
 
     # decoding times
     _, stts, _ = _find(data, stbl, stbl_end, b"stts")
@@ -419,13 +528,14 @@ def _parse_trak(data: bytes, start: int, end: int) -> Track | None:
         width=width >> 16,
         height=height >> 16,
         stsd=stsd,
-        codec=_codec_string(stsd, kind),
+        codec=_codec_string(fourcc, children),
         dts=dts,
         durations=durations,
         cts=cts,
         sizes=sizes,
         offsets=offsets,
         sync=sync,
+        aac=aac,
     )
 
 
@@ -536,6 +646,8 @@ class Fragment:
     flags: list[int]
     sizes: list[int]
     offsets: list[int]  # where the samples are in the source file
+    # the samples themselves, when they are not in the source file
+    data: bytes | None = None
 
 
 def _rescale(value: int, source: int, target: int) -> int:
@@ -638,8 +750,53 @@ def select_fragment(
     return fragment, origin / ts
 
 
+def silent_fragment(
+    target: Track, base_seconds: float, duration: float
+) -> Fragment | None:
+    """Return frames of silence for a time window of an audio track.
+
+    The frames start at base_seconds and cover at least duration seconds, in
+    the timescale of the target track like the fragments of select_fragment.
+    Returns None for audio other than AAC LC with one or two channels.
+    """
+    config = target.aac
+
+    if config is None or config.object_type != AAC_LC or config.sample_rate <= 0:
+        return None
+
+    frame = _AAC_SILENCE.get(config.channels)
+
+    if frame is None:
+        return None
+
+    ts = target.timescale
+    rate = config.sample_rate
+    start = round(base_seconds * ts)
+    length = max(1, round(duration * ts))
+    # a frame lasts frame_length * ts / rate in the timescale; each frame time
+    # is rounded from the start, so the rounding does not add up
+    step = config.frame_length * ts
+    count = -(-length * rate // step)
+    times = [start + (i * step + rate // 2) // rate for i in range(count + 1)]
+
+    return Fragment(
+        track_id=target.track_id,
+        base_time=start,
+        durations=[end - begin for begin, end in zip(times, times[1:])],
+        cts=[0] * count,
+        flags=[SAMPLE_FLAGS_SYNC] * count,
+        sizes=[len(frame)] * count,
+        offsets=[],
+        data=frame * count,
+    )
+
+
 def media_segment(path: str, sequence: int, fragments: list[Fragment]) -> bytes:
-    """Write an fMP4 media segment with the samples of the fragments."""
+    """Write an fMP4 media segment with the samples of the fragments.
+
+    Samples are read from the file at path, except those of fragments that
+    have their own data.
+    """
     fragments = [f for f in fragments if f.sizes]
 
     if not fragments:
@@ -683,22 +840,32 @@ def media_segment(path: str, sequence: int, fragments: list[Fragment]) -> bytes:
         raise Mp4Error("unexpected moof size")
 
     # read the media data of the segment at once, the tracks are interleaved
-    start = min(min(f.offsets) for f in fragments)
-    end = max(max(o + s for o, s in zip(f.offsets, f.sizes)) for f in fragments)
+    stored = [f for f in fragments if f.data is None]
+    start = 0
+    data = b""
 
-    with open_shared(path) as file:
-        file.seek(start)
-        data = file.read(end - start)
+    if stored:
+        start = min(min(f.offsets) for f in stored)
+        end = max(max(o + s for o, s in zip(f.offsets, f.sizes)) for f in stored)
 
-    if len(data) != end - start:
-        raise Mp4Error(f"truncated media data in {path}")
+        with open_shared(path) as file:
+            file.seek(start)
+            data = file.read(end - start)
+
+        if len(data) != end - start:
+            raise Mp4Error(f"truncated media data in {path}")
 
     view = memoryview(data)
-    payload = [
-        view[offset - start : offset - start + size]
-        for fragment in fragments
-        for offset, size in zip(fragment.offsets, fragment.sizes)
-    ]
+    payload: list[bytes | memoryview] = []
+
+    for fragment in fragments:
+        if fragment.data is not None:
+            payload.append(fragment.data)
+        else:
+            payload.extend(
+                view[offset - start : offset - start + size]
+                for offset, size in zip(fragment.offsets, fragment.sizes)
+            )
 
     mdat_size = 8 + sum(len(p) for p in payload)
     return b"".join([moof, struct.pack(">I4s", mdat_size, b"mdat"), *payload])

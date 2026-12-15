@@ -132,7 +132,10 @@ class BroadcastThread(threading.Thread):
                             ws.send(buf, binary=True)
                         except ValueError:
                             pass
-                        except (BrokenPipeError, ConnectionResetError) as e:
+                        except (OSError, RuntimeError) as e:
+                            # a viewer that went away must not end the stream,
+                            # ws4py can close the socket during a send and
+                            # raises RuntimeError for a terminated websocket
                             logger.debug(f"Websocket unexpectedly closed {e}")
             elif self.converter.process.poll() is not None:
                 break

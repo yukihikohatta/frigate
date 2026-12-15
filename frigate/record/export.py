@@ -13,7 +13,9 @@ from collections.abc import Callable
 from enum import Enum
 from pathlib import Path
 
-import pytz  # type: ignore[import-untyped]
+# mypy reports the missing stubs of pytz at one of its imports, and which one
+# depends on the import order
+import pytz  # type: ignore[import-untyped, unused-ignore]
 from peewee import DoesNotExist
 
 from frigate.config import FfmpegConfig, FrigateConfig

@@ -82,6 +82,12 @@ class GatewaySettings:
     cert_dir: str
     acme_dir: str
 
+    @property
+    def web_ui_url(self) -> str:
+        """The address of the web UI on this computer."""
+        scheme = "https" if self.tls_enabled else "http"
+        return f"{scheme}://localhost:{self.external_port}{self.base_path}"
+
 
 def _split_listen(value: Any, default_port: int) -> tuple[str | None, int]:
     """Split a listen setting, an int port or an "ip:port" string."""

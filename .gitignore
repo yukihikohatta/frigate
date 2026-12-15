@@ -31,5 +31,7 @@ docs/src/components/DockerComposeGenerator/config/ports.ts
 
 # Windows runtime tools downloaded by windows/setup.ps1
 /windows/bin
+# standalone Windows folder built by windows/build_standalone.ps1
+/dist
 # Intel GPU compiler diagnostics, written to the working directory of Frigate
 /kernel.errors.txt
