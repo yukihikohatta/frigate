@@ -348,3 +348,52 @@ class TestAppWindow(unittest.TestCase):
         self.assertEqual(command[1], "--app=http://127.0.0.1:5000")
         self.assertIn("--no-first-run", command)
         self.assertFalse(any("certificate" in arg for arg in command))
+
+    def test_opens_at_once_when_frigate_is_up(self) -> None:
+        settings = self.read_settings({})
+
+        with (
+            patch.object(self.tray, "web_ui_ready", return_value=True),
+            patch.object(self.tray, "_open_window") as open_window,
+            patch.object(self.tray, "read_gateway_settings", return_value=settings),
+        ):
+            self.tray.open_web_ui()
+
+        open_window.assert_called_once_with(settings)
+
+    def test_waits_for_frigate_and_opens_one_window(self) -> None:
+        settings = self.read_settings({})
+        ready = threading.Event()
+        opened = threading.Event()
+
+        with (
+            patch.object(
+                self.tray, "web_ui_ready", side_effect=lambda _: ready.is_set()
+            ),
+            patch.object(
+                self.tray, "_open_window", side_effect=lambda _: opened.set()
+            ) as open_window,
+            patch.object(self.tray, "read_gateway_settings", return_value=settings),
+            patch.object(self.tray, "WEB_UI_CHECK_SECONDS", 0.01),
+        ):
+            # clicks while Frigate starts
+            self.tray.open_web_ui()
+            self.tray.open_web_ui()
+            self.assertFalse(opened.wait(0.1))
+
+            ready.set()
+            self.assertTrue(opened.wait(5))
+            # the waiting thread lets go once the window opened
+            self.assertTrue(self.tray._waiting_to_open.acquire(timeout=5))
+            self.tray._waiting_to_open.release()
+
+        open_window.assert_called_once_with(settings)
+
+    def test_ready_only_when_frigate_answers(self) -> None:
+        settings = self.read_settings({"networking": {"listen": {"internal": 59999}}})
+        self.assertFalse(self.tray.web_ui_ready(settings))
+
+        elsewhere = self.read_settings(
+            {"networking": {"listen": {"internal": "10.0.0.5:5000"}}}
+        )
+        self.assertTrue(self.tray.web_ui_ready(elsewhere))

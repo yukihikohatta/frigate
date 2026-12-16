@@ -16,6 +16,7 @@ import subprocess as sp
 import threading
 import time
 import traceback
+import urllib.request
 import winreg
 from ctypes import wintypes
 from typing import Any
@@ -47,6 +48,12 @@ SHUTDOWN_LEVEL = 0x300
 APP_BROWSERS = ("chrome.exe", "msedge.exe")
 APP_PATHS_KEY = "SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\App Paths"
 APP_WINDOW_PROFILE_DIR = f"{DATA_DIR}/app-windows"
+# how often to ask whether Frigate has started, and for how long, before the
+# window opens anyway
+WEB_UI_CHECK_SECONDS = 1
+WEB_UI_WAIT_SECONDS = 180
+# held while a window waits for Frigate to start
+_waiting_to_open = threading.Lock()
 
 RUNNING_COLOR = (59, 130, 246)
 STOPPING_COLOR = (156, 163, 175)
@@ -441,9 +448,63 @@ def app_window_command(browser: str, settings: GatewaySettings) -> list[str]:
     ]
 
 
+def web_ui_ready(settings: GatewaySettings) -> bool:
+    """Whether Frigate answers on the internal port, as it does once started.
+
+    The gateway starts first and answers with an error until then, which a page
+    opened in the meantime does not recover from.
+    """
+    url = app_window_url(settings)
+
+    if not url.startswith("http://127.0.0.1:"):
+        # only the internal port can be asked without a login
+        return True
+
+    try:
+        with urllib.request.urlopen(
+            f"{url}/api/version", timeout=WEB_UI_CHECK_SECONDS
+        ) as response:
+            return bool(response.status == 200)
+    except (OSError, ValueError):
+        return False
+
+
+def _open_when_ready(settings: GatewaySettings) -> None:
+    deadline = time.monotonic() + WEB_UI_WAIT_SECONDS
+
+    try:
+        while not web_ui_ready(settings) and time.monotonic() < deadline:
+            time.sleep(WEB_UI_CHECK_SECONDS)
+
+        _open_window(settings)
+    finally:
+        _waiting_to_open.release()
+
+
 def open_web_ui() -> None:
-    """Open the web UI in a window of its own, or the default browser."""
+    """Open the web UI, at once if Frigate is up or else as soon as it is.
+
+    Opening it again while it waits does nothing, so clicks while Frigate
+    starts open one window.
+    """
     settings = read_gateway_settings()
+
+    if web_ui_ready(settings):
+        _open_window(settings)
+        return
+
+    if not _waiting_to_open.acquire(blocking=False):
+        return
+
+    # not a daemon, so that Frigate.exe started again while Frigate starts
+    # still opens the window before it exits
+    threading.Thread(
+        target=_open_when_ready, args=(settings,), name="open_web_ui"
+    ).start()
+
+
+def _open_window(settings: GatewaySettings) -> None:
+    """Open the web UI in a window of its own, or the default browser."""
     browser = find_app_browser()
 
     if browser is not None:
