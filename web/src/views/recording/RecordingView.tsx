@@ -235,6 +235,26 @@ export function RecordingView({
 
   const [debugReplayMode, setDebugReplayMode] = useState<ExportMode>("none");
   const [debugReplayRange, setDebugReplayRange] = useState<TimeRange>();
+
+  // a drag across the timeline selects that section for export, or for the
+  // debug replay while that is being chosen
+  const onSelectRange = useCallback(
+    (range: TimeRange) => {
+      if (debugReplayMode == "timeline") {
+        setDebugReplayRange(range);
+        return;
+      }
+
+      if (exportMode != "none" && exportMode != "timeline") {
+        return;
+      }
+
+      setExportRange(range);
+      setExportMode("timeline");
+      mainControllerRef.current?.pause();
+    },
+    [debugReplayMode, exportMode],
+  );
   const [shareTimestampOpen, setShareTimestampOpen] = useState(false);
   const [shareTimestampAtOpen, setShareTimestampAtOpen] = useState(
     Math.floor(startTime),
@@ -1034,6 +1054,7 @@ export function RecordingView({
                 ? setDebugReplayRange
                 : setExportRange
             }
+            onSelectRange={onSelectRange}
             onAnalysisOpen={onAnalysisOpen}
             isPlaying={mainControllerRef?.current?.isPlaying() ?? false}
           />
@@ -1058,6 +1079,7 @@ type TimelineProps = {
   manuallySetCurrentTime: (time: number, force: boolean) => void;
   setScrubbing: React.Dispatch<React.SetStateAction<boolean>>;
   setExportRange: React.Dispatch<React.SetStateAction<TimeRange | undefined>>;
+  onSelectRange?: (range: TimeRange) => void;
   onAnalysisOpen: (open: boolean) => void;
 };
 function Timeline({
@@ -1075,6 +1097,7 @@ function Timeline({
   manuallySetCurrentTime,
   setScrubbing,
   setExportRange,
+  onSelectRange,
   onAnalysisOpen,
 }: TimelineProps) {
   const { t } = useTranslation(["views/events"]);
@@ -1238,6 +1261,10 @@ function Timeline({
             timelineEnd={timeRange.after}
             showHandlebar={exportRange == undefined}
             showExportHandles={exportRange != undefined}
+            onSelectRange={
+              onSelectRange &&
+              ((start, end) => onSelectRange({ after: end, before: start }))
+            }
             exportStartTime={exportRange?.after}
             exportEndTime={exportRange?.before}
             setExportStartTime={setExportStartTime}

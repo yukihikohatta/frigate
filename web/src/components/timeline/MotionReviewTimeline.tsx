@@ -35,6 +35,7 @@ export type MotionReviewTimelineProps = {
   minimapStartTime?: number;
   minimapEndTime?: number;
   showExportHandles?: boolean;
+  onSelectRange?: (start: number, end: number) => void;
   exportStartTime?: number;
   exportEndTime?: number;
   setExportStartTime?: React.Dispatch<React.SetStateAction<number>>;
@@ -69,6 +70,7 @@ export function MotionReviewTimeline({
   minimapStartTime,
   minimapEndTime,
   showExportHandles = false,
+  onSelectRange,
   exportStartTime,
   exportEndTime,
   setExportStartTime,
@@ -211,6 +213,7 @@ export function MotionReviewTimeline({
       onHandlebarDraggingChange={onHandlebarDraggingChange}
       onlyInitialHandlebarScroll={onlyInitialHandlebarScroll}
       showExportHandles={showExportHandles}
+      onSelectRange={onSelectRange}
       handlebarTime={handlebarTime}
       setHandlebarTime={setHandlebarTime}
       exportStartTime={exportStartTime}

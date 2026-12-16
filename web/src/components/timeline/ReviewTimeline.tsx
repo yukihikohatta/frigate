@@ -19,6 +19,9 @@ import { useTranslation } from "react-i18next";
 import { Tooltip, TooltipContent, TooltipTrigger } from "../ui/tooltip";
 import { TooltipPortal } from "@radix-ui/react-tooltip";
 
+// how far the mouse moves before a press on the timeline becomes a drag-select
+const DRAG_SELECT_THRESHOLD_PX = 6;
+
 export type ReviewTimelineProps = {
   timelineRef: RefObject<HTMLDivElement | null>;
   contentRef: RefObject<HTMLDivElement | null>;
@@ -42,6 +45,8 @@ export type ReviewTimelineProps = {
   isZooming: boolean;
   zoomDirection: TimelineZoomDirection;
   getRecordingAvailability?: (time: number) => boolean | undefined;
+  // called with the times dragged across the timeline, newest first
+  onSelectRange?: (start: number, end: number) => void;
   onZoomChange?: (newZoomLevel: number) => void;
   possibleZoomLevels?: ZoomLevel[];
   currentZoomLevel?: number;
@@ -71,6 +76,7 @@ export function ReviewTimeline({
   isZooming,
   zoomDirection,
   getRecordingAvailability,
+  onSelectRange,
   onZoomChange,
   possibleZoomLevels,
   currentZoomLevel,
@@ -200,6 +206,100 @@ export function ReviewTimeline({
     segments,
     scrollToSegment,
   });
+
+  // drag-select: a mouse drag across the timeline, away from its handles,
+  // selects the times it crosses
+
+  const [dragSelection, setDragSelection] = useState<{
+    top: number;
+    height: number;
+  }>();
+
+  const handleSelectStart = useCallback(
+    (e: React.MouseEvent<HTMLDivElement, MouseEvent>) => {
+      const segmentsElement = segmentsRef.current;
+
+      if (
+        !onSelectRange ||
+        isMobile ||
+        e.button != 0 ||
+        !segmentsElement ||
+        !(e.target instanceof Node) ||
+        !segmentsElement.contains(e.target) ||
+        [handlebarRef, exportStartRef, exportEndRef].some((ref) =>
+          ref.current?.contains(e.target as Node),
+        )
+      ) {
+        return;
+      }
+
+      const positionOf = (clientY: number) =>
+        Math.max(
+          0,
+          Math.min(
+            clientY - segmentsElement.getBoundingClientRect().top,
+            segmentsElement.scrollHeight,
+          ),
+        );
+      const timeAt = (position: number) =>
+        timelineStartAligned - (position / segmentHeight) * segmentDuration;
+
+      const startPosition = positionOf(e.clientY);
+      let selecting = false;
+
+      const onMove = (moveEvent: MouseEvent) => {
+        const position = positionOf(moveEvent.clientY);
+
+        if (
+          !selecting &&
+          Math.abs(position - startPosition) < DRAG_SELECT_THRESHOLD_PX
+        ) {
+          return;
+        }
+
+        selecting = true;
+        moveEvent.preventDefault();
+        setDragSelection({
+          top: Math.min(startPosition, position),
+          height: Math.abs(position - startPosition),
+        });
+      };
+
+      const onUp = (upEvent: MouseEvent) => {
+        document.removeEventListener("mousemove", onMove);
+        document.removeEventListener("mouseup", onUp);
+
+        if (!selecting) {
+          return;
+        }
+
+        setDragSelection(undefined);
+        const endPosition = positionOf(upEvent.clientY);
+        onSelectRange(
+          timeAt(Math.min(startPosition, endPosition)),
+          timeAt(Math.max(startPosition, endPosition)),
+        );
+
+        // the drag ends with a click on a segment, which would seek there
+        const swallowClick = (clickEvent: MouseEvent) => {
+          clickEvent.stopPropagation();
+          clickEvent.preventDefault();
+        };
+        window.addEventListener("click", swallowClick, {
+          capture: true,
+          once: true,
+        });
+        setTimeout(
+          () => window.removeEventListener("click", swallowClick, true),
+          0,
+        );
+      };
+
+      document.addEventListener("mousemove", onMove);
+      document.addEventListener("mouseup", onUp);
+    },
+    [onSelectRange, segmentDuration, segmentHeight, timelineStartAligned],
+  );
 
   const handleHandlebar = useCallback(
     (
@@ -376,6 +476,7 @@ export function ReviewTimeline({
     <>
       <div
         ref={timelineRef}
+        onMouseDown={handleSelectStart}
         className={cn(
           "no-scrollbar relative h-full select-none overflow-y-auto bg-secondary transition-all duration-500 ease-in-out",
           isZooming && zoomDirection === "in" && "animate-timeline-zoom-in",
@@ -389,6 +490,12 @@ export function ReviewTimeline({
           <div className="pointer-events-none absolute inset-x-0 top-0 z-20 h-[30px] w-full bg-gradient-to-b from-secondary to-transparent"></div>
           <div className="pointer-events-none absolute inset-x-0 bottom-0 z-20 h-[30px] w-full bg-gradient-to-t from-secondary to-transparent"></div>
           {children}
+          {dragSelection && (
+            <div
+              className="pointer-events-none absolute inset-x-0 z-20 bg-selected/50"
+              style={{ top: dragSelection.top, height: dragSelection.height }}
+            />
+          )}
         </div>
         {children && (
           <>
