@@ -83,6 +83,8 @@ import { shareOrCopy } from "@/utils/browserUtil";
 import { createRecordingReviewUrl } from "@/utils/recordingReviewUrl";
 
 const DATA_REFRESH_TIME = 600000; // 10 minutes
+// length of the section selected when opened to export
+const EXPORT_START_SECONDS = 60;
 
 type RecordingViewProps = {
   startCamera: string;
@@ -162,11 +164,19 @@ export function RecordingView({
 
   // timeline
 
-  const [recording] = useOverlayState<RecordingStartingPoint>(
+  const [recording, setRecording] = useOverlayState<RecordingStartingPoint>(
     "recording",
     undefined,
     false,
   );
+
+  // the export it opened with starts once, not again when the page reloads
+  // or the user comes back to it
+  useEffect(() => {
+    if (recording?.startExport) {
+      setRecording({ ...recording, startExport: undefined }, true);
+    }
+  }, [recording, setRecording]);
 
   const [timelineType, setTimelineType] = useOverlayState<TimelineType>(
     "timelineType",
@@ -208,8 +218,17 @@ export function RecordingView({
 
   // export
 
-  const [exportMode, setExportMode] = useState<ExportMode>("none");
-  const [exportRange, setExportRange] = useState<TimeRange>();
+  const [exportMode, setExportMode] = useState<ExportMode>(
+    recording?.startExport ? "timeline" : "none",
+  );
+  const [exportRange, setExportRange] = useState<TimeRange | undefined>(() =>
+    recording?.startExport
+      ? {
+          after: startTime - EXPORT_START_SECONDS / 2,
+          before: startTime + EXPORT_START_SECONDS / 2,
+        }
+      : undefined,
+  );
   const [showExportPreview, setShowExportPreview] = useState(false);
 
   // debug replay

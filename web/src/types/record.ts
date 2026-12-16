@@ -41,6 +41,8 @@ export type RecordingStartingPoint = {
   severity: ReviewSeverity;
   timelineType?: TimelineType;
   navigationSource?: "shared-link";
+  // open with a section of the timeline selected for export
+  startExport?: boolean;
 };
 
 export type RecordingPlayerError = "stalled" | "startup";

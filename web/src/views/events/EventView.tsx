@@ -84,7 +84,7 @@ import { GiSoundWaves } from "react-icons/gi";
 import useKeyboardListener from "@/hooks/use-keyboard-listener";
 import { useTimelineZoom } from "@/hooks/use-timeline-zoom";
 import { useTranslation } from "react-i18next";
-import { FaCog, FaFilter } from "react-icons/fa";
+import { FaCog, FaFileExport, FaFilter } from "react-icons/fa";
 import MotionRegionFilterGrid from "@/components/filter/MotionRegionFilterGrid";
 import {
   Dialog,
@@ -126,6 +126,9 @@ type EventViewProps = {
   pullLatestData: () => void;
   updateFilter: (filter: ReviewFilter) => void;
 };
+// how far back from now the section selected for export starts
+const EXPORT_START_OFFSET_SECONDS = 5 * 60;
+
 export default function EventView({
   reviewItems,
   currentReviewItems,
@@ -151,6 +154,18 @@ export default function EventView({
   const { t } = useTranslation(["views/events"]);
   const { data: config } = useSWR<FrigateConfig>("config");
   const contentRef = useRef<HTMLDivElement | null>(null);
+
+  // the camera the export button opens: the first one filtered on, or else
+  // the first one in the order of the UI
+  const exportCamera = useMemo(() => {
+    if (filter?.cameras?.length) {
+      return filter.cameras[0];
+    }
+
+    return Object.values(config?.cameras ?? {})
+      .filter((camera) => camera.enabled_in_config)
+      .sort((a, b) => a.ui.order - b.ui.order)[0]?.name;
+  }, [config, filter?.cameras]);
 
   // review counts
 
@@ -461,23 +476,47 @@ export default function EventView({
           </ToggleGroup>
 
           {selectedReviews.length <= 0 ? (
-            <ReviewFilterGroup
-              filters={
-                severity == "significant_motion"
-                  ? ["cameras", "date", "motionOnly"]
-                  : ["cameras", "reviewed", "date", "general"]
-              }
-              currentSeverity={severityToggle}
-              reviewSummary={reviewSummary}
-              recordingsSummary={recordingsSummary}
-              filter={filter}
-              motionOnly={motionOnly}
-              filterList={reviewFilterList}
-              showReviewed={showReviewed}
-              setShowReviewed={setShowReviewed}
-              onUpdateFilter={updateFilter}
-              setMotionOnly={setMotionOnly}
-            />
+            <div className="flex items-center gap-2">
+              {exportCamera && (
+                <Button
+                  className="flex items-center gap-2"
+                  aria-label={t("button.export", { ns: "common" })}
+                  size="sm"
+                  onClick={() =>
+                    onOpenRecording({
+                      camera: exportCamera,
+                      startTime:
+                        Math.min(Date.now() / 1000, timeRange.before) -
+                        EXPORT_START_OFFSET_SECONDS,
+                      severity: severity,
+                      startExport: true,
+                    })
+                  }
+                >
+                  <FaFileExport className="text-secondary-foreground" />
+                  <div className="hidden text-primary md:block">
+                    {t("button.export", { ns: "common" })}
+                  </div>
+                </Button>
+              )}
+              <ReviewFilterGroup
+                filters={
+                  severity == "significant_motion"
+                    ? ["cameras", "date", "motionOnly"]
+                    : ["cameras", "reviewed", "date", "general"]
+                }
+                currentSeverity={severityToggle}
+                reviewSummary={reviewSummary}
+                recordingsSummary={recordingsSummary}
+                filter={filter}
+                motionOnly={motionOnly}
+                filterList={reviewFilterList}
+                showReviewed={showReviewed}
+                setShowReviewed={setShowReviewed}
+                onUpdateFilter={updateFilter}
+                setMotionOnly={setMotionOnly}
+              />
+            </div>
           ) : (
             <ReviewActionGroup
               selectedReviews={selectedReviews}
